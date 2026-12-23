@@ -276,6 +276,15 @@ test("an interlaced png gives the same pixels", () => {
   }
 });
 
+test("a png over 8 MB of pixels converts by rows", () => {
+  let source = picture(1700, 1300, true);
+  let bytes = split(image.png(source), 40_000);
+  expect(image.convert(bytes, { to: "png" })).toEqual(image.png(source));
+  expect(image.convert(bytes, { to: "jpeg", width: 900 })).toEqual(
+    image.jpeg(image.resize(source, { width: 900 })),
+  );
+});
+
 test("a png encoder that gets rows can change its mind", () => {
   let width = 640;
   let height = 480;
@@ -303,6 +312,25 @@ test("a png encoder that gets rows can change its mind", () => {
       expect(rows).toEqual(whole);
       expect(image.decode(rows)).toEqual(source);
     }
+});
+
+test("a png encoder reads back rows that end just past its input buffer", () => {
+  for (let [width, busy] of [
+    [1028, 16],
+    [1456, 20],
+    [2817, 20],
+  ] as const) {
+    let source = picture(width, 96);
+    for (let n = 0; n < source.data.length; n++) {
+      let noise = Math.floor(n / 4 / width) < busy;
+      source.data[n] =
+        n % 4 === 3 ? 255 : noise ? Math.imul(n, 0x9e3779b1) >>> 24 : 40;
+    }
+    let bytes = image.jpeg(source, { quality: 60 });
+    expect(image.convert(bytes, { to: "png" })).toEqual(
+      image.png(image.decode(bytes)),
+    );
+  }
 });
 
 test("convert encodes the same bytes as the separate steps", () => {

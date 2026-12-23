@@ -754,6 +754,9 @@ priv fn png_weave(data: [u8], move feed: png.Feed, expected: u64, chunks: u64, h
     })
 }
 
+/// Below this many bytes of pixels, the whole picture is faster and costs little memory.
+priv const PNG_SMALL: u64 = 8_388_608
+
 /// `windowed` allows the paths that never hold all the filtered rows. They reject a few streams
 /// that the other path accepts, so a failure there starts again without them.
 priv fn png_decode_frame_into<S: Rows>(data: [u8], header: Header, frame: PngFrame, caps: Caps, conversion: PngConversion, mut out: Vec<u8>, mut sink: S, windowed: bool) fails { Error } {
@@ -821,7 +824,7 @@ priv fn png_decode_frame_into<S: Rows>(data: [u8], header: Header, frame: PngFra
     }
     let layout = PngLayout { depth, color, channels, conversion, transparent_gray, transparent_rgb }
     let colors = palette_packed[0..palette_entries]
-    let live = windowed && interlace == 0 && Rows.open(mut sink, header.w, header.h)
+    let live = windowed && interlace == 0 && rgba_bytes > PNG_SMALL && Rows.open(mut sink, header.w, header.h)
     let weave = windowed && interlace == 1
     let packed = first.len
     let idat = data[first.payload..first.payload + first.len]
