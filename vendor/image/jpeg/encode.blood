@@ -533,29 +533,56 @@ priv struct HuffSpec {
     symbols: Vec<u8>,
 }
 
-/// Optimal code lengths for `freq`. Symbol 256 is a placeholder that takes the longest
-/// all-ones code, which JPEG reserves.
+/// Optimal codes for `freq`, with the merge order and 16-bit limit of libjpeg's
+/// `jpeg_gen_optimal_table`. Symbol 256 is a placeholder for the all-ones code, which JPEG reserves.
+@overflow(wrap)
 priv fn huff_spec(freq: [u32; 257]) -> HuffSpec {
-    let weights = [0u32; 257]
-    for i in 0..256u32 { weights[i] = freq[i] * 2 }
+    let weights = freq
     weights[256] = 1
-    let codes = image.entropy.canonical(weights, 15)
     let lengths = [0u32; 257]
-    let last: u32 = 256
-    for i in 0..257u32 {
-        lengths[i] = codes.words[i] & 15
-        if lengths[i] > lengths[last] { last = i }
-    }
-    lengths[last] = lengths[256]
-    let counts = [0u8; 17]
-    let symbols: Vec<u8> = []
-    for len in 1..17u32 {
-        for i in 0..256u32 {
-            if lengths[i] == len {
-                counts[len] += 1
-                symbols.push(i.to_u8())
-            }
+    let chain = [257u32; 257]
+    while true {
+        let low: u32 = 257
+        let next: u32 = 257
+        for i in 0..257u32 {
+            if weights[i] == 0 { continue }
+            if low == 257 || weights[i] <= weights[low] {
+                next = low
+                low = i
+            } else if next == 257 || weights[i] <= weights[next] { next = i }
         }
+        if next == 257 { break }
+        weights[low] += weights[next]
+        weights[next] = 0
+        let at = low
+        lengths[at] += 1
+        while chain[at] != 257 { at = chain[at]; lengths[at] += 1 }
+        chain[at] = next
+        at = next
+        lengths[at] += 1
+        while chain[at] != 257 { at = chain[at]; lengths[at] += 1 }
+    }
+    let sizes = [0u32; 258]
+    for i in 0..257u32 { if lengths[i] > 0 { sizes[lengths[i]] += 1 } }
+    let size: u32 = 257
+    while size > 16 {
+        while sizes[size] > 0 {
+            let from = size - 2
+            while sizes[from] == 0 { from -= 1 }
+            sizes[size] -= 2
+            sizes[size - 1] += 1
+            sizes[from + 1] += 2
+            sizes[from] -= 1
+        }
+        size -= 1
+    }
+    while sizes[size] == 0 { size -= 1 }
+    sizes[size] -= 1
+    let counts = [0u8; 17]
+    for i in 1..17u32 { counts[i] = sizes[i].to_u8() }
+    let symbols: Vec<u8> = []
+    for length in 1..257u32 {
+        for i in 0..256u32 { if lengths[i] == length { symbols.push(i.to_u8()) } }
     }
     HuffSpec { counts, symbols }
 }
