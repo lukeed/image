@@ -12,8 +12,13 @@
 
 - JPEG output is quality 80 with 4:2:0 chroma. That number means something different in each library, so compare sizes in the "same quality" table. `@jsquash/jpeg` runs twice: with its defaults, and with a baseline file.
 - Resize is Lanczos3 without linear light. `@jsquash/resize` uses linear light by default, so the benchmark turns that off.
-- The thumbnail is a 16 MP JPEG to a 320 px JPEG. `@lukeed/image` decodes at a quarter of the size first, and sharp and the browser use shortcuts of their own.
+- "File to file" is decode, resize & encode together, with whatever shortcuts a library has. `@lukeed/image` decodes a JPEG at a smaller scale when that leaves at least twice the target width. sharp and Bun.Image do something similar on their own.
+- Bun.Image never gives out raw pixels, so it has no decode or resize times. Its encoders read an uncompressed BMP, and that small cost is in its times.
 - sharp is native code, limited to one thread. It's there for reference.
 - In "Browser (Canvas)", `convertToBlob` picks the encoder settings, and its WebP at quality 1 is lossless in Chromium.
 
 Each time is a median, and the best of two rounds.
+
+## Memory
+
+Each library and task gets a new process. It loads the input, resets the kernel's peak counter, makes one call, and reads the peak again. The number is how much that call added. It only works on Linux.

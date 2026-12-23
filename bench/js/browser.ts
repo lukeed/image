@@ -1,4 +1,4 @@
-import { own, WASM } from "./codecs";
+import { own, QUALITY, WASM } from "./codecs";
 import { run } from "./suite";
 
 import type { Pixels } from "../../dist/index.js";
@@ -55,18 +55,18 @@ let canvas: Codec = {
   jpeg: (pixels, quality) => encode(pixels, "image/jpeg", quality / 100),
   png: (pixels) => encode(pixels, "image/png"),
   webp: (pixels) => encode(pixels, "image/webp", 1),
-  async thumb(data, resizeWidth, resizeHeight, quality) {
+  async convert(data, { to, width, height }) {
     let bitmap = await createImageBitmap(new Blob([data]), {
-      resizeWidth,
-      resizeHeight,
+      resizeWidth: width,
+      resizeHeight: height,
       resizeQuality: "high",
     });
-    let target = context(resizeWidth, resizeHeight);
+    let target = context(bitmap.width, bitmap.height);
     target.drawImage(bitmap, 0, 0);
     bitmap.close();
     let blob = await target.canvas.convertToBlob({
-      type: "image/jpeg",
-      quality: quality / 100,
+      type: `image/${to}`,
+      quality: to === "jpeg" ? QUALITY / 100 : 1,
     });
     return new Uint8Array(await blob.arrayBuffer());
   },

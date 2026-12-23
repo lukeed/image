@@ -26,14 +26,16 @@ const SETS: Record<string, string[]> = {
     "encode webp lossless",
     "encode webp lossless screenshot",
   ],
-  "Resize and thumbnail": [
-    "resize 16 MP to 1600",
-    "resize 16 MP to 320",
-    "thumbnail",
+  Resize: ["resize 16 MP to 1600", "resize 16 MP to 320"],
+  "File to file": [
+    "convert jpeg 16 MP to jpeg 1600",
+    "convert jpeg 16 MP to jpeg 320",
+    "convert png to jpeg",
+    "convert png to webp lossless",
   ],
 };
 
-let { machine, load, versions, quality, runs }: Result = await Bun.file(
+let { machine, load, versions, quality, memory, runs }: Result = await Bun.file(
   join(ROOT, "out/results.json"),
 ).json();
 
@@ -58,14 +60,24 @@ for (let [name, rows] of Object.entries(runs)) {
       "",
       `### ${title}`,
       "",
-      ...grid(
-        rows,
-        tasks,
-        title === "Decode" || title === "Encode",
-        (row) => `${row.ms.toFixed(1)} ms`,
-      ),
+      ...grid(rows, tasks, (row) => `${row.ms.toFixed(1)} ms`),
     );
 }
+
+lines.push(
+  "",
+  "## Peak memory",
+  "",
+  "The most that one call adds to the process, on top of its input. Each task runs in a new process.",
+);
+for (let [name, rows] of Object.entries(memory))
+  for (let [title, tasks] of Object.entries(SETS))
+    lines.push(
+      "",
+      `### ${name}: ${title.toLowerCase()}`,
+      "",
+      ...grid(rows, tasks, (row) => `${(row.bytes / 1e6).toFixed(0)} MB`),
+    );
 
 lines.push(
   "",
@@ -74,9 +86,9 @@ lines.push(
   ...grid(
     runs.Chromium.concat(
       runs.Node.filter((row) => /^(pngjs|sharp)/.test(row.library)),
+      runs.Bun.filter((row) => row.library.startsWith("Bun.Image")),
     ),
     SETS.Encode.filter((task) => !task.includes("jpeg")),
-    true,
     (row) => `${(row.bytes / 1000).toFixed(0)} kB`,
   ),
   "",
@@ -127,17 +139,14 @@ lines.push(
 );
 await Bun.write(join(ROOT, "results.md"), `${lines.join("\n")}\n`);
 
-type Row = Result["runs"][string][number];
-
-function grid(
-  rows: Row[],
+function grid<T extends { library: string; task: string }>(
+  rows: T[],
   tasks: string[],
-  trim: boolean,
-  cell: (row: Row) => string,
+  cell: (row: T) => string,
 ): string[] {
   let names = [...new Set(rows.map((row) => row.library))];
   return table(
-    ["Library", ...tasks.map((task) => (trim ? task.slice(7) : task))],
+    ["Library", ...tasks.map((task) => task.slice(task.indexOf(" ") + 1))],
     names
       .map((name) => [
         name,

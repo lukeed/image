@@ -1,10 +1,10 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { create, WASM } from "./codecs";
-import { native } from "./native";
+import { bun, native } from "./native";
 import { measure } from "./quality";
-import { run } from "./suite";
+import { plan, run } from "./suite";
 
 import type { Modules } from "./codecs";
 
@@ -30,15 +30,38 @@ let modules = Object.fromEntries(
   ),
 ) as Modules;
 
-if (process.argv[2] === "quality") {
-  let codecs = { ...(await create(modules)), ...native };
-  console.log(JSON.stringify(await measure(codecs, root)));
-} else {
-  let extra = process.versions.bun ? {} : native;
-  let rows = await run({
-    modules,
-    extra,
-    read: (name) => read(`data/${name}`),
-  });
-  console.log(JSON.stringify(rows));
+let input = {
+  modules,
+  extra: process.versions.bun ? bun() : native,
+  read: (name: string) => read(`data/${name}`),
+};
+let [mode = "time", library, task] = process.argv.slice(2);
+let modes: Record<string, () => Promise<unknown>> = {
+  time: () => run(input),
+  list: async () =>
+    (await plan(input)).map(({ library, task }) => ({ library, task })),
+  memory: async () => {
+    let found = (await plan(input)).find(
+      (item) => item.library === library && item.task === task,
+    );
+    if (!found) throw new Error(`Unknown task: ${library} ${task}`);
+    return peak(await found.load());
+  },
+  // Bun runs this one, because it can load every library.
+  quality: async () =>
+    measure({ ...(await create(modules)), ...native, ...bun() }, root),
+};
+console.log(JSON.stringify(await modes[mode]()));
+
+/** The most memory that one call adds to the process, in bytes. Linux only. */
+async function peak(call: () => Promise<number>): Promise<number> {
+  let field = async (name: string) => {
+    let status = await readFile("/proc/self/status", "utf8");
+    return Number(new RegExp(`${name}:\\s+(\\d+)`).exec(status)?.[1]) * 1024;
+  };
+  globalThis.gc?.();
+  await writeFile("/proc/self/clear_refs", "5");
+  let start = await field("VmRSS");
+  await call();
+  return (await field("VmHWM")) - start;
 }

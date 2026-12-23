@@ -1,7 +1,7 @@
-import { create } from "./codecs";
+import { create, QUALITY } from "./codecs";
 
 import type { Pixels } from "../../dist/index.js";
-import type { Codec, Data, Kind, Modules } from "./codecs";
+import type { Codec, Data, Job, Kind, Modules } from "./codecs";
 
 export type Row = { library: string; task: string; ms: number; bytes: number };
 
@@ -11,89 +11,144 @@ export type Input = {
   extra?: Record<string, Codec>;
 };
 
+/** `load` reads the files and returns the work to measure. */
+export type Task = {
+  library: string;
+  task: string;
+  load: () => Promise<() => Promise<number>>;
+};
+
 export const COUNT = 6;
 const LIMIT = 300;
 
-/** Times every library over the same files, one at a time. */
-export async function run(input: Input): Promise<Row[]> {
-  let { read } = input;
-  let codecs = { ...(await create(input.modules)), ...input.extra };
-  let base = codecs["@lukeed/image"];
-  let list = (end: string) =>
+const DECODE: [string, Kind, string][] = [
+  ["decode jpeg 16 MP progressive", "jpeg", "photo.jpg"],
+  ["decode jpeg 16 MP", "jpeg", "baseline.jpg"],
+  ["decode jpeg", "jpeg", "kodak-*.jpg"],
+  ["decode png", "png", "kodak-*.png"],
+  ["decode png screenshot", "png", "screen.png"],
+  ["decode webp lossy", "webp", "kodak-*.webp"],
+  ["decode webp lossless", "webp", "kodak-*.lossless.webp"],
+];
+
+const ENCODE: [string, Kind, string][] = [
+  ["encode jpeg 16 MP", "jpeg", "baseline.raw"],
+  ["encode jpeg", "jpeg", "kodak-*.raw"],
+  ["encode png", "png", "kodak-*.raw"],
+  ["encode png screenshot", "png", "screen.raw"],
+  ["encode webp lossless", "webp", "kodak-*.raw"],
+  ["encode webp lossless screenshot", "webp", "screen.raw"],
+];
+
+const RESIZE = [
+  { width: 1600, height: 1065 },
+  { width: 320, height: 213 },
+];
+
+const CONVERT: [string, Kind, string, Job][] = [
+  ...RESIZE.map((size): [string, Kind, string, Job] => [
+    `convert jpeg 16 MP to jpeg ${size.width}`,
+    "jpeg",
+    "baseline.jpg",
+    { to: "jpeg", ...size },
+  ]),
+  ["convert png to jpeg", "png", "kodak-*.png", { to: "jpeg" }],
+  ["convert png to webp lossless", "png", "kodak-*.png", { to: "webp" }],
+];
+
+export async function plan({ modules, read, extra }: Input): Promise<Task[]> {
+  let codecs = { ...(await create(modules)), ...extra };
+  let files = (pattern: string) =>
     Promise.all(
-      Array.from({ length: COUNT }, (_, n) => read(`kodak-${n}.${end}`)),
+      pattern.includes("*")
+        ? Array.from({ length: COUNT }, (_, n) =>
+            read(pattern.replace("*", String(n))),
+          )
+        : [read(pattern)],
     );
-  let photo = await read("photo.jpg");
-  let phone = await read("baseline.jpg");
-  let screen = await read("screen.png");
-  let pngs = await list("png");
-  let small = await Promise.all(pngs.map((data) => base.decode!.png!(data)));
-  let large = await base.decode!.jpeg!(phone);
-  let ui = await base.decode!.png!(screen);
-  let height = (width: number) =>
-    Math.round((large.height / large.width) * width);
+  let raw = async (pattern: string) => (await files(pattern)).map(unpack);
 
-  let decode: [string, Kind, Data[]][] = [
-    ["decode jpeg 16 MP progressive", "jpeg", [photo]],
-    ["decode jpeg 16 MP", "jpeg", [phone]],
-    ["decode jpeg", "jpeg", await list("jpg")],
-    ["decode png", "png", pngs],
-    ["decode png screenshot", "png", [screen]],
-    ["decode webp lossy", "webp", await list("webp")],
-    ["decode webp lossless", "webp", await list("lossless.webp")],
-  ];
-  let encode: [string, "jpeg" | "png" | "webp", Pixels[]][] = [
-    ["encode jpeg 16 MP", "jpeg", [large]],
-    ["encode jpeg", "jpeg", small],
-    ["encode png", "png", small],
-    ["encode png screenshot", "png", [ui]],
-    ["encode webp lossless", "webp", small],
-    ["encode webp lossless screenshot", "webp", [ui]],
-  ];
-
-  let rows: Row[] = [];
+  let tasks: Task[] = [];
   for (let [library, codec] of Object.entries(codecs)) {
-    let add = async (
-      task: string,
-      call: () => Promise<number>,
-    ): Promise<void> => {
-      rows.push({ library, task, ...(await time(call)) });
-    };
-    for (let [task, kind, files] of decode) {
+    let { resize, convert } = codec;
+    for (let [task, kind, pattern] of DECODE) {
       let call = codec.decode?.[kind];
       if (call)
-        await add(task, () =>
-          sum(files, async (file) => (await call(file)).data.length),
-        );
+        tasks.push({
+          library,
+          task,
+          async load() {
+            let list = await files(pattern);
+            return () =>
+              sum(list, async (file) => (await call(file)).data.length);
+          },
+        });
     }
-    let { resize, jpeg } = codec;
     if (resize)
-      for (let width of [320, 1600])
-        await add(
-          `resize 16 MP to ${width}`,
-          async () => (await resize(large, width, height(width))).data.length,
-        );
-    for (let [task, kind, files] of encode) {
+      for (let { width, height } of RESIZE)
+        tasks.push({
+          library,
+          task: `resize 16 MP to ${width}`,
+          async load() {
+            let [pixels] = await raw("baseline.raw");
+            return async () =>
+              (await resize(pixels, width, height)).data.length;
+          },
+        });
+    for (let [task, kind, pattern] of ENCODE) {
       let call = codec[kind];
       if (call)
-        await add(task, () =>
-          sum(files, async (file) => (await call(file, 80)).length),
-        );
+        tasks.push({
+          library,
+          task,
+          async load() {
+            let list = await raw(pattern);
+            return () =>
+              sum(list, async (pixels) => (await call(pixels, QUALITY)).length);
+          },
+        });
     }
-    let load = codec.decode?.jpeg;
-    let thumb =
-      codec.thumb ??
-      (load && resize && jpeg
-        ? async (data: Data, width: number, height: number, quality: number) =>
-            jpeg(await resize(await load(data), width, height), quality)
-        : undefined);
-    if (thumb)
-      await add(
-        "thumbnail",
-        async () => (await thumb(phone, 320, height(320), 80)).length,
-      );
+    for (let [task, from, pattern, job] of CONVERT) {
+      let call = convert ?? chain(codec, from, job);
+      if (call)
+        tasks.push({
+          library,
+          task,
+          async load() {
+            let list = await files(pattern);
+            return () =>
+              sum(list, async (file) => (await call(file, job)).length);
+          },
+        });
+    }
   }
+  return tasks;
+}
+
+/** Times every library over the same files, one at a time. */
+export async function run(input: Input): Promise<Row[]> {
+  let rows: Row[] = [];
+  for (let { library, task, load } of await plan(input))
+    rows.push({ library, task, ...(await time(await load())) });
   return rows;
+}
+
+function chain(codec: Codec, from: Kind, { to, width }: Job) {
+  let decode = codec.decode?.[from];
+  let { resize } = codec;
+  let encode = codec[to];
+  if (!decode || !encode || (width && !resize)) return;
+  return async (data: Data, { width, height }: Job) => {
+    let pixels = await decode(data);
+    if (resize && width && height) pixels = await resize(pixels, width, height);
+    return encode(pixels, QUALITY);
+  };
+}
+
+/** A raw file has its width and height, then its pixels. */
+function unpack(file: Data): Pixels {
+  let [width, height] = new Uint32Array(file.buffer, 0, 2);
+  return { width, height, data: new Uint8ClampedArray(file.buffer.slice(8)) };
 }
 
 async function sum<T>(files: T[], call: (file: T) => Promise<number>) {

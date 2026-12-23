@@ -23,6 +23,11 @@ export type Data = Uint8Array<ArrayBuffer>;
 export type Kind = "jpeg" | "png" | "webp";
 type Later<T> = T | Promise<T>;
 
+/** `width` and `height` are left out when the size stays the same. */
+export type Job = { to: Kind; width?: number; height?: number };
+
+export const QUALITY = 80;
+
 export type Codec = {
   decode?: Partial<Record<Kind, (data: Data) => Later<Pixels>>>;
   resize?: (pixels: Pixels, width: number, height: number) => Later<Pixels>;
@@ -30,13 +35,8 @@ export type Codec = {
   png?: (pixels: Pixels) => Later<Uint8Array>;
   /** Lossless. */
   webp?: (pixels: Pixels) => Later<Uint8Array>;
-  /** Leave out to run decode, resize and jpeg in turn. */
-  thumb?: (
-    data: Data,
-    width: number,
-    height: number,
-    quality: number,
-  ) => Later<Uint8Array>;
+  /** File to file. Leave out to run decode, resize and encode in turn. */
+  convert?: (data: Data, job: Job) => Later<Uint8Array>;
 };
 
 export const WASM = {
@@ -77,9 +77,16 @@ export async function create(modules: Modules): Promise<Record<string, Codec>> {
       jpeg: (pixels, quality) => image.jpeg(pixels, { quality }),
       png: (pixels) => image.png(pixels),
       webp: (pixels) => image.webp(pixels),
-      thumb(data, width, height, quality) {
-        let pixels = image.decode(data, { scale: 0.25 });
-        return image.jpeg(image.resize(pixels, { width, height }), { quality });
+      convert(data, { to, width, height }) {
+        let info = image.inspect(data);
+        let fits = (scale: number) =>
+          !!width && info.width * scale >= width * 2;
+        let scale = ([0.125, 0.25, 0.5] as const).find(fits);
+        let pixels = image.decode(data, { scale });
+        if (width) pixels = image.resize(pixels, { width, height });
+        return to === "jpeg"
+          ? image.jpeg(pixels, { quality: QUALITY })
+          : image[to](pixels);
       },
     },
     "@jsquash/*": {
@@ -130,12 +137,19 @@ export async function create(modules: Modules): Promise<Record<string, Codec>> {
       png: (pixels) => using(load(pixels), (source) => source.get_bytes()),
       webp: (pixels) =>
         using(load(pixels), (source) => source.get_bytes_webp()),
-      thumb: (data, width, height, quality) =>
-        using(PhotonImage.new_from_byteslice(data), (source) =>
-          using(photonResize(source, width, height, 5), (small) =>
-            small.get_bytes_jpeg(quality),
-          ),
-        ),
+      convert: (data, { to, width, height }) => {
+        let write = (image: PhotonImage) =>
+          to === "jpeg"
+            ? image.get_bytes_jpeg(QUALITY)
+            : to === "png"
+              ? image.get_bytes()
+              : image.get_bytes_webp();
+        return using(PhotonImage.new_from_byteslice(data), (source) =>
+          width && height
+            ? using(photonResize(source, width, height, 5), write)
+            : write(source),
+        );
+      },
     },
     "jpeg-js": {
       decode: {

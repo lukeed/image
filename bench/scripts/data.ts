@@ -38,6 +38,17 @@ await page.setContent(html());
 await write("screen.png", await page.screenshot());
 await browser.close();
 
+for (let name of ["baseline.jpg", "screen.png"].concat(
+  KODAK.map((_, n) => `kodak-${n}.png`),
+)) {
+  let { data, info } = await sharp(join(OUT, name))
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  let head = new Uint8Array(new Uint32Array([info.width, info.height]).buffer);
+  await write(name.replace(/\w+$/, "raw"), Buffer.concat([head, data]));
+}
+
 async function get(url: string, name: string): Promise<Uint8Array> {
   let file = Bun.file(join(OUT, name));
   if (await file.exists()) return file.bytes();

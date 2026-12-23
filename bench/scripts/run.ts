@@ -6,11 +6,14 @@ import { chromium } from "playwright-core";
 import type { Quality } from "../js/quality";
 import type { Row } from "../js/suite";
 
+export type Memory = { library: string; task: string; bytes: number };
+
 export type Result = {
   machine: string;
   load: number[];
   versions: Record<string, string>;
   quality: Quality;
+  memory: Record<string, Memory[]>;
   runs: Record<string, Row[]>;
 };
 
@@ -26,7 +29,11 @@ let output: Result = {
     Node: (await $`node --version`.text()).trim().slice(1),
     Bun: Bun.version,
   },
-  quality: await $`node out/js/server.js quality`.json(),
+  quality: await $`bun out/js/server.js quality`.json(),
+  memory: {
+    Node: await memory(["node", "--expose-gc"]),
+    Bun: await memory(["bun", "--expose-gc"]),
+  },
   runs: {},
 };
 
@@ -50,6 +57,23 @@ for (let round = 1; round <= ROUNDS; round++) {
       JSON.stringify(output, null, 2),
     );
   }
+}
+
+/** Each task gets its own process, so that one peak does not hide another. */
+async function memory(command: string[]): Promise<Memory[]> {
+  let list: Omit<Memory, "bytes">[] =
+    await $`${command} out/js/server.js list`.json();
+  let rows: Memory[] = [];
+  let next = list.entries();
+  let work = async () => {
+    for (let [n, { library, task }] of next) {
+      let bytes: number =
+        await $`${command} out/js/server.js memory ${library} ${task}`.json();
+      rows[n] = { library, task, bytes };
+    }
+  };
+  await Promise.all([work(), work(), work(), work()]);
+  return rows;
 }
 
 async function browser(): Promise<Row[]> {
