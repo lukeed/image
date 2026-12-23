@@ -164,6 +164,8 @@ pub fn inflate_window(data: [u8], move source: Feed, expected: u64, chunks: u64,
                     if !out.next(expected, emit) { return false }
                     if !low { continue }
                 }
+                // The end of the output can come before the end of the stage.
+                if stage.body > 0 { stage.fill(mut feed, data, mut b) }
                 let end = out.bytes.view_of_mut()
                 if !decode_gen_tail(stage.bytes[0..stage.len], base.view_of(), lit.view_of(), dist.view_of(), window, out.limit, mut b, mut out.pos, mut end) { return false }
                 break
