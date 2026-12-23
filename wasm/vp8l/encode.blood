@@ -1,6 +1,6 @@
 namespace vp8l
 
-const DEPTH: u32 = 48
+const DEPTH: u32 = 128
 
 /// Encodes RGBA pixels as a VP8L stream, without a container.
 @overflow(wrap)
@@ -85,7 +85,7 @@ fn smooth(mut b: Bits, px: [u32], width: u64, height: u64, logs: view Logs) {
     b.put(1, 1)
     b.put(2, 2)
 
-    let bits: u32 = 4
+    let bits: u32 = 3
     let prices = Prices.new()
     let (errors, modes) = predict(bytes, width, height, bits, mut prices)
     bytes = []
