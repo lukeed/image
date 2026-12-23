@@ -4,8 +4,8 @@ pub extern service Host {
     /// Starts one output of this size, and drops any other output. `emit` fills it.
     fn start(bytes: u64) = "start"
     fn emit(data: [u8]) = "emit"
-    /// Fills the buffer with the next pixels of the input.
-    fn pull(mut into: [u8]) = "pull"
+    /// Fills the buffer with pixels of the input, from the byte `at`.
+    fn pull(at: u64, mut into: [u8]) = "pull"
 }
 
 /// Accepts any size. A header has no pixels to limit.

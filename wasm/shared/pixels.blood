@@ -12,24 +12,25 @@ pub fn kind(filter: u32) -> image.Filter fails { image.Error } {
 }
 
 /// How many rows to pull at one time.
-const BAND: u32 = 16
+const BAND: u64 = 16
 
 /// Pulls the input pixels in bands, so that they are never in memory all at once.
 struct Tap {
     row: u64
-    rest: u32
+    at: u64
+    end: u64
     rows: Vec<u8>
 }
 
-fn Tap.new(w: u32, h: u32) -> Tap { Tap { row: w.to_u64() * 4, rest: h, rows: [] } }
+fn Tap.new(w: u32, h: u32) -> Tap { Tap { row: w.to_u64() * 4, at: 0, end: w.to_u64() * 4 * h.to_u64(), rows: [] } }
 
 fn Tap.next(mut t: Tap) -> bool needs { Host } {
-    if t.rest == 0 { return false }
-    let count = std.num.min<u32>(t.rest, BAND)
-    if t.rows.len() != count.to_u64() * t.row { t.rows = Vec.filled(count.to_u64() * t.row, 0) }
+    if t.at == t.end { return false }
+    let size = std.num.min<u64>(t.end - t.at, BAND * t.row)
+    if t.rows.len() != size { t.rows = Vec.filled(size, 0) }
     let into = t.rows.view_of_mut()
-    Host.pull(mut into)
-    t.rest -= count
+    Host.pull(t.at, mut into)
+    t.at += size
     true
 }
 
@@ -37,7 +38,7 @@ fn Tap.next(mut t: Tap) -> bool needs { Host } {
 pub fn pull(w: u32, h: u32) -> Vec<u8> needs { Host } {
     let out: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0)
     let into = out.view_of_mut()
-    Host.pull(mut into)
+    Host.pull(0, mut into)
     out
 }
 
@@ -68,6 +69,16 @@ pub fn jpeg(w: u32, h: u32, quality: u32, chroma: u32) -> Vec<u8> needs { Host }
 pub fn png(w: u32, h: u32) -> Vec<u8> needs { Host } fails { image.Error } {
     let e = image.png.Encoder.new(w, h)?
     let tap = Tap.new(w, h)
+    // A few rows from all over the picture tell the encoder which method fits.
+    let count = image.png.preview_rows(h)
+    if count > 0 {
+        let some: Vec<u8> = Vec.filled(count * tap.row * 2, 0)
+        for k in 0..count {
+            let into = some.slice_mut(k * tap.row * 2, (k + 1) * tap.row * 2)
+            Host.pull((image.png.preview_row(k, h) - 1) * tap.row, mut into)
+        }
+        e.preview(some)
+    }
     while tap.next() { e.push(tap.rows) }
     e.finish()?
 }

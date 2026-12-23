@@ -20,7 +20,6 @@ export class Engine<T> {
   #output: Bytes[] = [];
   #filled = 0;
   #pixels: Uint8Array | Uint8ClampedArray | undefined;
-  #pulled = 0;
 
   constructor(module: WebAssembly.Module) {
     this.#module = module;
@@ -48,7 +47,6 @@ export class Engine<T> {
     call: (exports: T) => number,
   ): Result {
     this.#pixels = pixels;
-    this.#pulled = 0;
     return this.#run(call);
   }
 
@@ -84,11 +82,10 @@ export class Engine<T> {
             this.#filled += bytes.length;
           } else this.#output.push(bytes.slice());
         },
-        pull: (pointer: number, length: number) => {
-          let from = this.#pulled;
-          this.#pulled += length >>> 0;
+        pull: (at: bigint, pointer: number, length: number) => {
+          let from = Number(at);
           view(pointer, length).set(
-            this.#pixels!.subarray(from, this.#pulled),
+            this.#pixels!.subarray(from, from + (length >>> 0)),
           );
         },
       },

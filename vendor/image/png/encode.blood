@@ -192,6 +192,26 @@ priv fn Encoder.start(w: u32, h: u32, rgb: bool) -> Encoder fails { image.Error 
     }
 }
 
+/// How many rows `preview` wants. A small picture has none.
+pub fn preview_rows(h: u32) -> u64 { if h < 64 { 0 } else { sample_rows(h.to_u64()) } }
+
+pub fn preview_row(k: u64, h: u32) -> u64 { sample_row(k, h.to_u64()) }
+
+/// Picks the method before the first row. `pairs` has every `preview_row` after the row above it.
+pub fn Encoder.preview(mut e: Encoder, pairs: [u8]) {
+    if e.rgb && !pixels_opaque(pairs) { e.restart(false) }
+    if !e.photo { return }
+    let sampler = ResidualSampler.new()
+    let rows = pairs.len() / (e.row * 2)
+    let line = e.line.view_of_mut()
+    for k in 0..rows {
+        let at = k * e.row * 2
+        filter_row(pairs[at + e.row..at + e.row * 2], pairs[at..at + e.row], e.rgb, mut line[0..e.stride])
+        sampler.feed(line[0..e.stride], sample_size(rows))
+    }
+    if !sampler.is_photo() { e.flatten() }
+}
+
 /// Takes the next RGBA rows, any number of them.
 pub fn Encoder.push(mut e: Encoder, rows: [u8]) {
     if e.broken || rows.len() == 0 { return }
