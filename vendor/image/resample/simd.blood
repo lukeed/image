@@ -350,7 +350,7 @@ pub fn opaque_fast(pixels: [u8]) -> bool {
     true
 }
 
-priv fn copy_row_nonoverlap(mut buf: [u8], src_off: u64, dst_off: u64, len: u64) {
+pub fn copy_row_nonoverlap(mut buf: [u8], src_off: u64, dst_off: u64, len: u64) {
     if src_off + len > buf.len() || dst_off + len > buf.len() { return }
     let g32 = len / 32
     for g in 0..g32 {

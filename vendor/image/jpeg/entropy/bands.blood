@@ -1,0 +1,245 @@
+/// Decodes every scan side by side, one MCU row at a time, so that no part of the picture has to
+/// wait in memory for a later scan.
+namespace image.jpeg
+
+/// One scan, and how far it is.
+priv struct Pass {
+    scan: Scan
+    segments: Vec<Segment>
+    cols: u32
+    rows: u32
+    /// Indexes into the table pool, one for each component in the scan.
+    dc: [u32; 4]
+    ac: [u32; 4]
+    segment: u64
+    left: u64
+    rest: u64
+    st: DecState
+    eobrun: u32
+    /// It can change between scans.
+    restart: u32
+    preds: [i32; 4]
+}
+
+/// Block of coefficients that the baseline passes share.
+priv struct Scratch { block: [i16; 256], dirty: bool }
+
+@derive(Copy, Eq)
+priv enum Painter { Gray, Ycc, Ycc420, Generic }
+
+/// Checks a scan and copies its tables, because a later segment can replace them.
+priv fn plan_pass(
+    mut pool: Vec<Huffman>, components: [Component], dc: [Huffman], ac: [Huffman],
+    move scan: Scan, move segments: Vec<Segment>, meta: Metadata, mut work: u64,
+) -> Pass fails { image.Error } {
+    let interleaved = scan.components.len() > 1
+    let first = components[scan.components[0].index]
+    let cols = if interleaved { ceil_div(meta.w, meta.max_h * 8) } else { first.actual_x }
+    let rows = if interleaved { ceil_div(meta.h, meta.max_v * 8) } else { first.actual_y }
+    let total = cols.to_u64() * rows.to_u64()
+    let pass = Pass {
+        scan, segments, cols, rows, dc: [0; 4], ac: [0; 4], segment: 0, left: 0, rest: total,
+        st: DecState { at: 0, buf: 0, cnt: 0, dirty: false }, eobrun: 0, restart: meta.restart_interval, preds: [0; 4],
+    }
+    let units: u64 = 0
+    for i in 0..pass.scan.components.len() {
+        let sc = pass.scan.components[i]
+        let comp = components[sc.index]
+        units += if interleaved { (comp.h * comp.v).to_u64() } else { 1 }
+        if pass.scan.ss == 0 && pass.scan.ah == 0 { pass.dc[i] = keep_table(mut pool, dc, sc.dc)? }
+        if pass.scan.se > 0 { pass.ac[i] = keep_table(mut pool, ac, sc.ac)? }
+    }
+    let max_work: u64 = 0
+    for comp in components { max_work += comp.alloc_x.to_u64() * comp.alloc_y.to_u64() * 1024 }
+    work = advance_scan_work(work, units * (pass.scan.se - pass.scan.ss + 1).to_u64() * total, max_work)?
+    pass
+}
+
+priv fn keep_table(mut pool: Vec<Huffman>, tables: [Huffman], index: u32) -> u32 fails { image.Error } {
+    if index.to_u64() >= tables.len() || !tables[index].present { fail image.Error.Malformed }
+    let table = tables[index].clone()
+    if !table.built { build_prefix(mut table)? }
+    pool.push(move table)
+    (pool.len() - 1).to_u32()
+}
+
+priv fn decode_bands<S: image.Rows>(
+    data: [u8], mut components: Vec<Component>, mut passes: Vec<Pass>, pool: [Huffman], meta: Metadata,
+    options: image.JpegOptions, mut dst: [u8], mut sink: S, live: bool,
+) fails { image.Error } {
+    let count = components.len()
+    let out_w = scaled_dimension(meta.w, options.scale)
+    let out_h = scaled_dimension(meta.h, options.scale)
+    let sizes = [0u32; 4]
+    let quants = [[0i32; 64]; 4]
+    let plans = [SamplePlan { stride: 0, down_w: 0, down_h: 0, hr: 1, vr: 1, fancy: false }; 4]
+    for i in 0..count {
+        sizes[i] = component_scale(components[i], meta, options.scale)
+        quants[i] = widen_quant(components[i].quant)
+        plans[i] = sample_plan(components[i], meta, options.scale)?
+        // Upsampling needs one row above and below, so three MCU rows are enough.
+        components[i].plane = Vec.filled(plans[i].stride * (components[i].v * sizes[i]).to_u64() * 3, 0)
+        if meta.progressive { components[i].coeffs = Vec.filled(components[i].alloc_x.to_u64() * components[i].v.to_u64() * 64, 0) }
+    }
+    let painter = choose_painter(components, plans[0..count], meta, options.scale)
+    let steps = if painter == .Ycc420 { chroma_h16_steps(meta.w, plans[1].down_w, std.num.min<u64>(plans[1].stride, plans[2].stride)) } else { 0 }
+    let chroma: Vec<i16> = Vec.filled(steps << 6, 0)
+    let positions = [0u64; 2048]
+    if meta.progressive { init_ac_positions(mut positions) }
+    let scratch = Scratch { block: [0; 256], dirty: false }
+    let bias: u32 = if options.conversion == .Pillow { 127 } else { 0 }
+    let mcu_rows = ceil_div(meta.h, meta.max_v * 8)
+    let tall = meta.max_v * options.scale
+    let row_bytes = out_w.to_u64() * 4
+    let base: u64 = 0
+    for my in 0..mcu_rows {
+        let slot = std.num.min<u32>(my, 2)
+        for i in 0..count {
+            let unit = components[i].v * sizes[i]
+            if my > 2 {
+                let bytes = plans[i].stride * unit.to_u64()
+                let plane = components[i].plane.view_of_mut()
+                image.copy_row_nonoverlap(mut plane, bytes, 0, bytes)
+                image.copy_row_nonoverlap(mut plane, bytes * 2, bytes, bytes)
+            }
+            components[i].top = (my - slot) * unit
+        }
+        for pass in mut passes { run_pass(data, mut pass, mut components, pool, meta, sizes, quants, positions, options.conversion, my, slot, mut scratch)? }
+        if meta.progressive {
+            for i in 0..count { transform_band(mut components[i], quants[i], sizes[i], options.conversion, slot) }
+        }
+        if my > 0 {
+            paint(painter, components, plans[0..count], meta, out_w, (my - 1) * tall, my * tall, bias, steps, mut chroma, mut dst, base)
+            base = image.rows_ready(mut sink, live, dst, base, (my * tall).to_u64(), row_bytes)
+        }
+    }
+    paint(painter, components, plans[0..count], meta, out_w, (mcu_rows - 1) * tall, out_h, bias, steps, mut chroma, mut dst, base)
+    let _ = image.rows_ready(mut sink, live, dst, base, out_h.to_u64(), row_bytes)
+}
+
+priv fn transform_band(mut comp: Component, quant: [i32; 64], size: u32, conversion: image.JpegConversion, slot: u32) {
+    let coeffs = move comp.coeffs
+    comp.coeffs = []
+    let stride = comp.alloc_x.to_u64() * size.to_u64()
+    for by in 0..comp.v {
+        for bx in 0..comp.alloc_x {
+            idct_block_q32(coeffs, (by.to_u64() * comp.alloc_x.to_u64() + bx.to_u64()) * 64, quant, size, conversion,
+                mut comp.plane, stride, bx * size, (slot * comp.v + by) * size)
+        }
+    }
+    let clear = coeffs.view_of_mut()
+    std.slice.fill(mut clear, 0)
+    comp.coeffs = move coeffs
+}
+
+/// Decodes the part of one scan that is in MCU row `my`.
+priv fn run_pass(
+    data: [u8], mut pass: Pass, mut components: Vec<Component>, pool: [Huffman], meta: Metadata,
+    sizes: [u32; 4], quants: [[i32; 64]; 4], positions: view [u64; 2048], conversion: image.JpegConversion,
+    my: u32, slot: u32, mut scratch: Scratch,
+) fails { image.Error } {
+    let single = pass.scan.components.len() == 1
+    let v = if single { components[pass.scan.components[0].index].v } else { 1 }
+    let above = my * v
+    if above >= pass.rows { return }
+    let units = pass.cols.to_u64() * std.num.min<u32>(v, pass.rows - above).to_u64()
+    let done: u64 = 0
+    while done < units {
+        if pass.left == 0 {
+            if pass.segment >= pass.segments.len() { fail image.Error.Malformed }
+            pass.left = if pass.restart == 0 { pass.rest } else { std.num.min<u64>(pass.rest, pass.restart.to_u64()) }
+            pass.st = DecState { at: pass.segments[pass.segment].start, buf: 0, cnt: 0, dirty: false }
+            pass.eobrun = 0
+            pass.preds = [0; 4]
+            pass.segment += 1
+        }
+        let seg = data[0..pass.segments[pass.segment - 1].end]
+        let n = std.num.min<u64>(pass.left, units - done)
+        let mx = (done % pass.cols.to_u64()).to_u32()
+        let row = (done / pass.cols.to_u64()).to_u32()
+        if !meta.progressive {
+            baseline_units(seg, mut pass, mut components, pool, sizes, quants, conversion, n, mx, row, slot, mut scratch)?
+        } else if pass.scan.ss == 0 {
+            dc_units(seg, mut pass, mut components, pool, n, mx, row)?
+        } else {
+            let i = pass.scan.components[0].index
+            let wide = components[i].alloc_x.to_u64()
+            let coeffs = components[i].coeffs.view_of_mut()
+            let table = pool[pass.ac[0]]
+            if pass.scan.ah == 0 {
+                prog_ac_first_scan(seg, mut pass.st, mut pass.eobrun, n, mx, row, pass.cols, wide, mut coeffs, table, pass.scan.ss, pass.scan.se, pass.scan.al)?
+            } else {
+                prog_ac_refine_scan(seg, mut pass.st, mut pass.eobrun, n, mx, row, pass.cols, wide, mut coeffs, table, positions, pass.scan.ss, pass.scan.se, pass.scan.al)?
+            }
+        }
+        done += n; pass.left -= n; pass.rest -= n
+    }
+}
+
+@overflow(wrap)
+priv fn baseline_units(
+    seg: [u8], mut pass: Pass, mut components: Vec<Component>, pool: [Huffman], sizes: [u32; 4], quants: [[i32; 64]; 4],
+    conversion: image.JpegConversion, n: u64, from: u32, first: u32, slot: u32, mut scratch: Scratch,
+) fails { image.Error } {
+    let single = pass.scan.components.len() == 1
+    let mx = from; let row = first
+    let st = pass.st
+    st.dirty = scratch.dirty
+    for _ in 0..n {
+        for j in 0..pass.scan.components.len() {
+            let i = pass.scan.components[j].index
+            let size = sizes[i]
+            let stride = components[i].alloc_x.to_u64() * size.to_u64()
+            let across = if single { 1 } else { components[i].h }
+            let down = if single { 1 } else { components[i].v }
+            let top = slot * components[i].v + row
+            for iv in 0..down { for ih in 0..across {
+                let bx = (mx * across + ih) * size
+                let by = (top + iv) * size
+                if size == 8 {
+                    let plane = components[i].plane.view_of_mut()
+                    pass.preds[j] = decode_one_block(seg, mut st, pool[pass.dc[j]], pool[pass.ac[j]], pass.preds[j], quants[i], conversion, mut scratch.block, mut plane, stride, by.to_u64() * stride + bx.to_u64())?
+                } else {
+                    let (pred, _) = read_block(seg, mut st, pool[pass.dc[j]], pool[pass.ac[j]], pass.preds[j], mut scratch.block)?
+                    pass.preds[j] = pred
+                    idct_block_q32(scratch.block, 0, quants[i], size, conversion, mut components[i].plane, stride, bx, by)
+                }
+            } }
+        }
+        mx += 1; if mx == pass.cols { mx = 0; row += 1 }
+    }
+    scratch.dirty = st.dirty
+    pass.st = st
+}
+
+@overflow(wrap)
+priv fn dc_units(seg: [u8], mut pass: Pass, mut components: Vec<Component>, pool: [Huffman], n: u64, from: u32, first: u32) fails { image.Error } {
+    let single = pass.scan.components.len() == 1
+    let refine = pass.scan.ah > 0
+    let al = pass.scan.al.to_i32()
+    let bit = 1i32 << al
+    let mx = from; let row = first
+    let at = pass.st.at; let buf = pass.st.buf; let cnt = pass.st.cnt
+    for _ in 0..n {
+        for j in 0..pass.scan.components.len() {
+            let i = pass.scan.components[j].index
+            let wide = components[i].alloc_x
+            let across = if single { 1 } else { components[i].h }
+            let down = if single { 1 } else { components[i].v }
+            let coeffs = components[i].coeffs.view_of_mut()
+            for iv in 0..down { for ih in 0..across {
+                let to = ((row + iv) * wide + mx * across + ih).to_u64() * 64
+                if refine {
+                    let (a, b, c) = ensure_bits(seg, at, buf, cnt, 1)?
+                    if (b >> 63) != 0 { coeffs[to] = (coeffs[to].to_i32() | bit).to_i16() }
+                    at = a; buf = b << 1; cnt = c - 1
+                } else {
+                    let (pred, a, b, c) = dc_step(seg, at, buf, cnt, pool[pass.dc[j]], pass.preds[j], al, mut coeffs, to)?
+                    pass.preds[j] = pred; at = a; buf = b; cnt = c
+                }
+            } }
+        }
+        mx += 1; if mx == pass.cols { mx = 0; row += 1 }
+    }
+    pass.st = DecState { at, buf, cnt, dirty: false }
+}

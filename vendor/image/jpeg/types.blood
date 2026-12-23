@@ -115,6 +115,8 @@ pub struct Component {
     alloc_y: u32,
     coeffs: Vec<i16>,
     plane: Vec<u8>,
+    /// The picture row that `plane` starts at.
+    top: u32 = 0,
 }
 
 @derive(Copy)

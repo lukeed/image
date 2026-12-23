@@ -197,60 +197,6 @@ priv fn decode_ac_tail(seg: [u8], at_in: u64, buf_in: u64, cnt_in: u64,
 
 @inline
 @overflow(wrap)
-priv fn decode_comp_blocks(seg: [u8], at_in: u64, buf_in: u64, cnt_in: u64,
-    dc_t: view Huffman, ac_t: view Huffman, pred_in: i32, quant: view [i32; 64], conv: image.JpegConversion,
-    mut block: [i16; 256], dirty_in: bool, mut plane: [u8], stride: u64, bx0: u32, by0: u32, nx: u32, ny: u32,
-) -> (i32, u64, u64, u64, bool) fails { image.Error } {
-    let at = at_in; let buf = buf_in; let cnt = cnt_in; let pred = pred_in; let dirty = dirty_in
-    let z16 = std.simd.i16x16.splat(0)
-    let safe_k = ac_t.safe_k
-    for iv in 0..ny { for ih in 0..nx {
-        if dirty { for zi in 0..4u64 { std.simd.i16x16.store_slice(z16, mut block, zi * 16) } }
-        let (diff, ad, bd, cd) = dc_diff_built(seg, at, buf, cnt, dc_t, true)?
-        pred = pred.wrapping_add(diff); block[0] = pred.to_i16()
-        let (k0, af, bf, cf) = decode_ac_fast_loop(seg, ad, bd, cd, ac_t, mut block, safe_k)?
-        let k = k0; at = af; buf = bf; cnt = cf
-        if k <= 63 {
-            let (kt, a_t, b_t, c_t) = decode_ac_tail(seg, at, buf, cnt, ac_t, mut block, k)?
-            k = kt; at = a_t; buf = b_t; cnt = c_t
-        }
-        dirty = k != 1 && k != 193
-        let origin = ((by0 + iv) * 8).to_u64() * stride + ((bx0 + ih) * 8).to_u64()
-        if !dirty {
-            fill_dc8(block[0], quant[0], conv, mut plane, origin, stride)
-        } else if (block[0].to_i32() * quant[0] + 8192).to_u32() >= 16384u32 {
-            // Preserve idct8_slice's fill_dc8 shortcut for dirty all-zero-AC blocks (e.g. ZRL+EOB
-            // or quant[i]==0) whenever dc*q0 can wrap under .Pillow's i16 shift or .Scalar's <<13.
-            // block[0] is i16 and quant[0] is u16, so dc*q0 + 8192 never overflows i32.
-            idct8_slice_checked(block, 0, quant[0..64], conv, mut plane, origin, stride)
-        } else {
-            let k_after = if k >= 192 { k - 192 } else if k >= 128 { k - 128 } else { k }
-            if k_after <= 10 { idct8_slice_top(block, quant, conv, mut plane, origin, stride, k_after) }
-            else { idct8_slice_full(block, quant, conv, mut plane, origin, stride) }
-        }
-    } }
-    (pred, at, buf, cnt, dirty)
-}
-
-@overflow(wrap)
-priv fn decode_baseline_3(seg: [u8], start: u64, cols: u32, total: u64,
-    dc0: view Huffman, ac0: view Huffman, dc1: view Huffman, ac1: view Huffman, dc2: view Huffman, ac2: view Huffman,
-    q0: [i32; 64], q1: [i32; 64], q2: [i32; 64],
-    mut p0: [u8], s0: u64, h0: u32, v0: u32, mut p1: [u8], s1: u64, h1: u32, v1: u32, mut p2: [u8], s2: u64, h2: u32, v2: u32,
-    conv: image.JpegConversion) fails { image.Error } {
-    let block = [0i16; 256]; let dirty = false; let pr0: i32 = 0; let pr1: i32 = 0; let pr2: i32 = 0
-    let at = start; let buf: u64 = 0; let cnt: u64 = 0; let mx: u32 = 0; let my: u32 = 0
-    for _ in 0..total {
-        let (n0, a0, b0, c0, d0) = decode_comp_blocks(seg, at, buf, cnt, dc0, ac0, pr0, q0, conv, mut block, dirty, mut p0, s0, mx * h0, my * v0, h0, v0)?
-        let (n1, a1, b1, c1, d1) = decode_comp_blocks(seg, a0, b0, c0, dc1, ac1, pr1, q1, conv, mut block, d0, mut p1, s1, mx * h1, my * v1, h1, v1)?
-        let (n2, a2, b2, c2, d2) = decode_comp_blocks(seg, a1, b1, c1, dc2, ac2, pr2, q2, conv, mut block, d1, mut p2, s2, mx * h2, my * v2, h2, v2)?
-        pr0 = n0; pr1 = n1; pr2 = n2; at = a2; buf = b2; cnt = c2; dirty = d2
-        mx += 1; if mx == cols { mx = 0; my += 1 }
-    }
-}
-
-@inline
-@overflow(wrap)
 priv fn slice_row(plane: [u8], base: u64, row: u32, stride: u64, span: u64) -> [u8] {
     let off = base + row.to_u64() * stride
     plane[off..off + span]
@@ -264,11 +210,10 @@ priv struct DecState {
     dirty: bool,
 }
 
+/// Reads one block and returns the DC prediction and where the AC values end.
+@inline
 @overflow(wrap)
-priv fn decode_one_block(seg: [u8], mut st: DecState,
-    dc_t: view Huffman, ac_t: view Huffman, pred_in: i32, quant: view [i32; 64], conv: image.JpegConversion,
-    mut block: [i16; 256], mut plane: [u8], stride: u64, origin: u64,
-) -> i32 fails { image.Error } {
+priv fn read_block(seg: [u8], mut st: DecState, dc_t: view Huffman, ac_t: view Huffman, pred_in: i32, mut block: [i16; 256]) -> (i32, u32) fails { image.Error } {
     if st.dirty {
         let z16 = std.simd.i16x16.splat(0)
         for zi in 0..4u64 { std.simd.i16x16.store_slice(z16, mut block, zi * 16) }
@@ -281,8 +226,17 @@ priv fn decode_one_block(seg: [u8], mut st: DecState,
         let (kt, a_t, b_t, c_t) = decode_ac_tail(seg, at, buf, cnt, ac_t, mut block, k)?
         k = kt; at = a_t; buf = b_t; cnt = c_t
     }
-    let dirty = k != 1 && k != 193
-    if !dirty {
+    st.at = at; st.buf = buf; st.cnt = cnt; st.dirty = k != 1 && k != 193
+    (pred, k)
+}
+
+@overflow(wrap)
+priv fn decode_one_block(seg: [u8], mut st: DecState,
+    dc_t: view Huffman, ac_t: view Huffman, pred_in: i32, quant: view [i32; 64], conv: image.JpegConversion,
+    mut block: [i16; 256], mut plane: [u8], stride: u64, origin: u64,
+) -> i32 fails { image.Error } {
+    let (pred, k) = read_block(seg, mut st, dc_t, ac_t, pred_in, mut block)?
+    if !st.dirty {
         fill_dc8(block[0], quant[0], conv, mut plane, origin, stride)
     } else if (block[0].to_i32() * quant[0] + 8192).to_u32() >= 16384u32 {
         idct8_slice_checked(block, 0, quant[0..64], conv, mut plane, origin, stride)
@@ -291,7 +245,6 @@ priv fn decode_one_block(seg: [u8], mut st: DecState,
         if k_after <= 10 { idct8_slice_top(block, quant, conv, mut plane, origin, stride, k_after) }
         else { idct8_slice_full(block, quant, conv, mut plane, origin, stride) }
     }
-    st.at = at; st.buf = buf; st.cnt = cnt; st.dirty = dirty
     pred
 }
 
@@ -370,8 +323,8 @@ pub fn decode_baseline_420_stream<S: image.Rows>(
         let hslice = std.buf.slice_mut<i16>(mut hbuf.items, 0u64, steps << 6u64)
         if my == 0u32 && height >= 4u32 && steps > 0u64 {
             seed_chroma_h16(
-                slice_row(cbv, cc_off, 0u32, cb_stride, cb_stride),
-                slice_row(crv, cr_off, 0u32, cr_stride, cr_stride),
+                slice_row(cbv, cc_off, 0u32, cb_stride, cb_stride), slice_row(cbv, cc_off, 0u32, cb_stride, cb_stride),
+                slice_row(crv, cr_off, 0u32, cr_stride, cr_stride), slice_row(crv, cr_off, 0u32, cr_stride, cr_stride),
                 steps, mut hslice,
             )
         }

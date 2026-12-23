@@ -13,8 +13,9 @@ priv fn direct_sample(comp: Component, x: u32, y: u32, down_w: u32, down_h: u32,
     let sy = (if y >= down_h { down_h - 1 } else { y }).to_u64()
     if sx >= len { return 0 }
     let max_row = len - 1 - sx
-    if sy != 0 && stride > max_row / sy { return 0 }
-    comp.plane[sy * stride + sx]
+    let row = sy - comp.top.to_u64()
+    if row != 0 && stride > max_row / row { return 0 }
+    comp.plane[row * stride + sx]
 }
 
 priv fn fancy_h(comp: Component, x: u32, y: u32, down_w: u32, down_h: u32, stride: u64) -> u8 {
@@ -112,10 +113,6 @@ priv fn sample_plan(comp: Component, meta: Metadata, scale: u32) -> SamplePlan f
     let den_h = meta.max_v.to_u64() * 8
     let down_h = ((num_h + den_h - 1) / den_h).to_u32()
     if down_w == 0 || down_h == 0 || stride < down_w.to_u64() { fail image.Error.Malformed }
-    let rows_m1 = (down_h - 1).to_u64()
-    if comp.plane.len() < down_w.to_u64() || (rows_m1 != 0 && stride > (comp.plane.len() - down_w.to_u64()) / rows_m1) {
-        fail image.Error.Malformed
-    }
     SamplePlan { stride, down_w, down_h, hr: meta.max_h / h_in, vr: meta.max_v / v_in, fancy: scale > 1 }
 }
 
@@ -125,10 +122,6 @@ priv fn sample_with_plan(comp: Component, plan: SamplePlan, x: u32, y: u32) -> u
     if plan.hr == 1 && plan.vr == 2 && plan.fancy { return fancy_v(comp, x, y, plan.down_w, plan.down_h, plan.stride) }
     if plan.hr == 2 && plan.vr == 2 && plan.fancy && plan.down_w > 2 { return fancy_hv(comp, x, y, plan.down_w, plan.down_h, plan.stride) }
     direct_sample(comp, x / plan.hr, y / plan.vr, plan.down_w, plan.down_h, plan.stride)
-}
-
-pub fn sample_component(comp: Component, meta: Metadata, x: u32, y: u32, scale: u32) -> u8 fails { image.Error } {
-    sample_with_plan(comp, sample_plan(comp, meta, scale)?, x, y)
 }
 
 @inline
@@ -409,49 +402,44 @@ pub fn render_gray_row(plane: [u8], src_off: u64, width: u32, mut dst: [u8], row
     }
 }
 
-@overflow(wrap)
-priv fn render_gray_dst<S: image.Rows>(comp: Component, plan: SamplePlan, meta: Metadata, mut dst: [u8], mut sink: S, live: bool) {
-    let plane = comp.plane.view_of()
-    let row_bytes = meta.w.to_u64() * 4u64
-    let base: u64 = 0
-    for y in 0..meta.h {
-        render_gray_row(plane, y.to_u64() * plan.stride, meta.w, mut dst, (y.to_u64() - base) * row_bytes)
-        if y % 16 == 15 || y + 1 == meta.h { base = image.rows_ready(mut sink, live, dst, base, (y + 1).to_u64(), row_bytes) }
-    }
+/// Controls whether a decode allocates a fresh `Vec.filled` buffer (using `calloc` for
+/// zero-initialized large pages without an explicit memset pass) or appends onto caller capacity.
+@derive(Copy, Eq)
+priv enum OutMode { Fresh, Append }
+
+/// The fastest renderer that fits this picture.
+priv fn choose_painter(components: [Component], plans: [SamplePlan], meta: Metadata, scale: u32) -> Painter {
+    if scale != 8 || plans[0].hr != 1 || plans[0].vr != 1 { return .Generic }
+    if components.len() == 1 { return .Gray }
+    let is_rgb = (meta.rgb_component_ids && !meta.has_jfif && !meta.has_adobe) || (meta.has_adobe && meta.adobe_transform == 0 && !meta.has_jfif)
+    if components.len() != 3 || is_rgb || plans[1].hr != plans[2].hr || plans[1].vr != plans[2].vr { return .Generic }
+    if plans[1].hr == 1 && plans[1].vr == 1 { return .Ycc }
+    if plans[1].hr != 2 || plans[1].vr > 2 || !plans[1].fancy || plans[1].down_w <= 2 { return .Generic }
+    if plans[1].vr == 2 && meta.w >= 18 && meta.h >= 4 && meta.h % 4 == 0 { return .Ycc420 }
+    .Ycc
 }
 
-priv fn jpeg_write_out_u8(mode: OutMode, size: u64, mut out: Vec<u8>, f: (mut [u8]) -> ()) {
-    if mode == .Fresh && out.len() == 0u64 {
-        let fresh = Vec.filled<u8>(size, 0u8)
-        let dst = std.buf.slice_mut<u8>(mut fresh.items, 0u64, size)
-        f(mut dst)
-        out = move fresh
-        return
+/// Writes the output rows `from..to`. `dst` starts at output row `base`.
+priv fn paint(painter: Painter, components: [Component], plans: [SamplePlan], meta: Metadata, out_w: u32, from: u32, to: u32,
+    bias: u32, steps: u64, mut chroma: Vec<i16>, mut dst: [u8], base: u64) {
+    match painter {
+        .Gray => {
+            let plane = components[0].plane.view_of()
+            for y in from..to {
+                render_gray_row(plane, (y - components[0].top).to_u64() * plans[0].stride, meta.w, mut dst, (y.to_u64() - base) * meta.w.to_u64() * 4)
+            }
+        },
+        .Ycc => render_ycc_dst(components, plans, meta, from, to, mut dst, base),
+        .Ycc420 => {
+            let rows = chroma.view_of_mut()
+            render_ycc_420_dst(components, plans, meta, from, to, steps, mut rows, mut dst, base)
+        },
+        .Generic => render_generic_dst(components, plans, meta, out_w, from, to, bias, mut dst, base),
     }
-    let _ = out.write_zeroed_u8(size, { mut dst: [u8] =>
-        f(mut dst)
-        size
-    })
-}
-
-priv fn render_gray_into<S: image.Rows>(comp: Component, plan: SamplePlan, meta: Metadata, mode: OutMode, mut out: Vec<u8>, mut sink: S) {
-    if image.Rows.open(mut sink, meta.w, meta.h) {
-        let band = Vec.filled<u8>(meta.w.to_u64() * 4 * image.ROWS_BAND, 0)
-        let rows = band.view_of_mut()
-        render_gray_dst(comp, plan, meta, mut rows, mut sink, true)
-        return
-    }
-    jpeg_write_out_u8(mode, meta.w.to_u64() * meta.h.to_u64() * 4u64, mut out, { mut dst: [u8] => render_gray_dst(comp, plan, meta, mut dst, mut sink, false) })
-}
-
-priv fn render_gray(comp: Component, plan: SamplePlan, meta: Metadata) -> image.Image {
-    let pixels: Vec<u8> = []
-    render_gray_into(comp, plan, meta, .Fresh, mut pixels, mut image.Whole {})
-    image.Image { w: meta.w, h: meta.h, pixels: move pixels }
 }
 
 @overflow(wrap)
-priv fn render_ycc_dst<S: image.Rows>(components: [Component], plans: [SamplePlan], meta: Metadata, mut dst: [u8], mut sink: S, live: bool) {
+priv fn render_ycc_dst(components: [Component], plans: [SamplePlan], meta: Metadata, from: u32, to: u32, mut dst: [u8], base: u64) {
     let double = plans[1].hr == 2
     let vertical = plans[1].vr == 2
     let y_plane = components[0].plane.view_of()
@@ -461,20 +449,18 @@ priv fn render_ycc_dst<S: image.Rows>(components: [Component], plans: [SamplePla
     let cr_len = cr_plane.len()
     let width = meta.w
     let down_w = plans[1].down_w
-    let base: u64 = 0
     let row_bytes = width.to_u64() * 4
-    for y in 0..meta.h {
-        if y > 0 && y % 16 == 0 { base = image.rows_ready(mut sink, live, dst, base, y.to_u64(), row_bytes) }
+    for y in from..to {
         let row = (y.to_u64() - base) * row_bytes
-        let luma = y.to_u64() * plans[0].stride
+        let luma = (y - components[0].top).to_u64() * plans[0].stride
         let near = if vertical { y / 2 } else { y }
         let far = if !vertical { near } else if y % 2 == 0 {
             if near > 0 { near - 1 } else { near }
         } else if near + 1 < plans[1].down_h { near + 1 } else { near }
-        let u = near.to_u64() * plans[1].stride
-        let v = near.to_u64() * plans[2].stride
-        let u2 = far.to_u64() * plans[1].stride
-        let v2 = far.to_u64() * plans[2].stride
+        let u = (near - components[1].top).to_u64() * plans[1].stride
+        let v = (near - components[2].top).to_u64() * plans[2].stride
+        let u2 = (far - components[1].top).to_u64() * plans[1].stride
+        let v2 = (far - components[2].top).to_u64() * plans[2].stride
         let x: u32 = 0
         if double && !vertical {
             render_ycc_422_row(y_plane, luma, cb_plane, u, cr_plane, v, width, down_w, mut dst, row)
@@ -532,7 +518,6 @@ priv fn render_ycc_dst<S: image.Rows>(components: [Component], plans: [SamplePla
             x += 1
         }
     }
-    let _ = image.rows_ready(mut sink, live, dst, base, meta.h.to_u64(), row_bytes)
 }
 
 @inline

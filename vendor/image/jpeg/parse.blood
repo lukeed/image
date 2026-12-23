@@ -334,27 +334,6 @@ priv fn layout_components(meta: Metadata, mut components: Vec<Component>) {
     }
 }
 
-/// Check all padded MCU grids before allocating even the first one. A short,
-/// wide image can have far more edge padding than its visible pixels suggest.
-priv fn allocate_components(meta: Metadata, mut components: Vec<Component>, scale: u32) fails { image.Error } {
-    let bytes: u64 = 0
-    for c in components {
-        let size = component_scale(c, meta, scale).to_u64()
-        let per_block = if meta.progressive { 128 } else { size * size }
-        bytes += c.alloc_x.to_u64() * c.alloc_y.to_u64() * per_block
-    }
-    if bytes > 536_870_912 { fail image.Error.PixelLimit { w: meta.w, h: meta.h } }
-    for c in mut components {
-        let blocks = c.alloc_x.to_u64() * c.alloc_y.to_u64()
-        if meta.progressive {
-            c.coeffs = Vec.filled<i16>(blocks * 64, 0)
-        } else {
-            let size = component_scale(c, meta, scale).to_u64()
-            c.plane = Vec.filled<u8>(blocks * size * size, 0)
-        }
-    }
-}
-
 priv fn latch_table(mut component: Component, quants: [[u16; 64]], present: [bool]) fails { image.Error } {
     if component.quant_latched { return }
     if !present[component.tq] { fail image.Error.Malformed }
@@ -429,6 +408,8 @@ priv fn decode_frame_mode<S: image.Rows>(data: [u8], header: image.Header, move 
     layout_components(frame.meta, mut frame.components)
     let scan_count: u64 = 0
     let scan_work: u64 = 0
+    let passes: Vec<Pass> = []
+    let pool: Vec<Huffman> = []
     loop {
         let marker = frame.cursor.next_marker(data, caps)?
         if marker.code == 0xd9 { break }
@@ -546,9 +527,19 @@ priv fn decode_frame_mode<S: image.Rows>(data: [u8], header: image.Header, move 
                 }
             }
         }
-        if scan_count == 1 { allocate_components(frame.meta, mut frame.components, scale)? }
-        decode_scan(data, mut frame.components, frame.tables.dc, frame.tables.ac, scan, segments, frame.meta, options, mut scan_work)?
+        passes.push(plan_pass(mut pool, frame.components, frame.tables.dc, frame.tables.ac, move scan, move segments, frame.meta, mut scan_work)?)
     }
     if scan_count == 0 || frame.meta.scanned != (1u32 << header.channels.to_u32()) - 1 { fail image.Error.Malformed }
-    render_into_mode(mut frame.components, frame.meta, options, mode, mut out, mut sink)?
+    let w = scaled_dimension(frame.meta.w, scale)
+    let h = scaled_dimension(frame.meta.h, scale)
+    if image.Rows.open(mut sink, w, h) {
+        let band = Vec.filled<u8>(w.to_u64() * 4 * (frame.meta.max_v * scale).to_u64(), 0)
+        let rows = band.view_of_mut()
+        decode_bands(data, mut frame.components, mut passes, pool, frame.meta, options, mut rows, mut sink, true)?
+        return (w, h)
+    }
+    jpeg_try_write_out_u8(mode, w.to_u64() * h.to_u64() * 4, mut out, { mut dst: [u8] =>
+        try { decode_bands(data, mut frame.components, mut passes, pool, frame.meta, options, mut dst, mut sink, false)?; .Ok(()) } catch { e => .Err(e) }
+    })?
+    (w, h)
 }

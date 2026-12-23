@@ -65,22 +65,6 @@ pub fn render_ycc_422_row(y_plane: [u8], luma: u64, cb_plane: [u8], u: u64, cr_p
     }
 }
 
-priv fn render_ycc_into<S: image.Rows>(components: [Component], plans: [SamplePlan], meta: Metadata, mode: OutMode, mut out: Vec<u8>, mut sink: S) {
-    if image.Rows.open(mut sink, meta.w, meta.h) {
-        let band = Vec.filled<u8>(meta.w.to_u64() * 4 * image.ROWS_BAND, 0)
-        let rows = band.view_of_mut()
-        render_ycc_dst(components, plans, meta, mut rows, mut sink, true)
-        return
-    }
-    jpeg_write_out_u8(mode, meta.w.to_u64() * meta.h.to_u64() * 4u64, mut out, { mut dst: [u8] => render_ycc_dst(components, plans, meta, mut dst, mut sink, false) })
-}
-
-pub fn render_ycc(components: [Component], plans: [SamplePlan], meta: Metadata) -> image.Image {
-    let pixels: Vec<u8> = []
-    render_ycc_into(components, plans, meta, .Fresh, mut pixels, mut image.Whole {})
-    image.Image { w: meta.w, h: meta.h, pixels: move pixels }
-}
-
 @inline
 @overflow(wrap)
 priv fn fancy_hv_rows(near_row: [u8], far_row: [u8], down_w: u32, x: u32) -> i32 {
@@ -144,22 +128,18 @@ pub fn chroma_h16_steps(width: u32, down_w: u32, c_stride: u64) -> u64 {
 
 /// Seed the interleaved 4-vector-per-strip horizontal chroma cache with duplicated top chroma rows.
 @overflow(wrap)
-pub fn seed_chroma_h16(cb0: [u8], cr0: [u8], steps: u64, mut hbuf: [i16]) {
+pub fn seed_chroma_h16(cb0: [u8], cb1: [u8], cr0: [u8], cr1: [u8], steps: u64, mut hbuf: [i16]) {
     if steps == 0u64 || steps > 67_108_864u64 { return }
     let c_need = ((steps - 1u64) << 3u64) + 16u64
     let h_need = steps << 6u64
-    if c_need > cb0.len() || c_need > cr0.len() || h_need > hbuf.len() { return }
-    let cbs = cb0[0u64..c_need]
-    let crs = cr0[0u64..c_need]
+    if c_need > cb0.len() || c_need > cb1.len() || c_need > cr0.len() || c_need > cr1.len() || h_need > hbuf.len() { return }
     for s in 0..steps {
         let i = s << 3u64
         let hb = s << 6u64
-        let cbh = horizontal16_fast(cbs, i)
-        let crh = horizontal16_fast(crs, i)
-        std.simd.i16x16.store_slice(cbh, mut hbuf, hb)
-        std.simd.i16x16.store_slice(cbh, mut hbuf, hb + 16u64)
-        std.simd.i16x16.store_slice(crh, mut hbuf, hb + 32u64)
-        std.simd.i16x16.store_slice(crh, mut hbuf, hb + 48u64)
+        std.simd.i16x16.store_slice(horizontal16_fast(cb0[0u64..c_need], i), mut hbuf, hb)
+        std.simd.i16x16.store_slice(horizontal16_fast(cb1[0u64..c_need], i), mut hbuf, hb + 16u64)
+        std.simd.i16x16.store_slice(horizontal16_fast(cr0[0u64..c_need], i), mut hbuf, hb + 32u64)
+        std.simd.i16x16.store_slice(horizontal16_fast(cr1[0u64..c_need], i), mut hbuf, hb + 48u64)
     }
 }
 
@@ -245,98 +225,37 @@ pub fn render_ycc_420_quad_cached(
 /// Specialized 4:2:0 fancy upsample and colour conversion. Four output rows
 /// share the horizontal chroma taps for their four distinct chroma rows.
 @overflow(wrap)
-priv fn render_ycc_420_dst<S: image.Rows>(components: [Component], plans: [SamplePlan], meta: Metadata, mut dst: [u8], mut sink: S, live: bool)
-    requires meta.h % 4 == 0 {
-    let width = meta.w
-    let height = meta.h
-    let y_plane = components[0].plane.view_of()
-    let cb_plane = components[1].plane.view_of()
-    let cr_plane = components[2].plane.view_of()
-    let y_stride = plans[0].stride
-    let cb_stride = plans[1].stride
-    let cr_stride = plans[2].stride
-    let down_w = plans[1].down_w
+priv fn render_ycc_420_dst(components: [Component], plans: [SamplePlan], meta: Metadata, from: u32, to: u32,
+    steps: u64, mut chroma: [i16], mut dst: [u8], base: u64) {
     let down_h = plans[1].down_h
-    let y_span = width.to_u64()
-    let row_bytes = y_span * 4u64
-    let steps = chroma_h16_steps(width, down_w, std.num.min<u64>(cb_stride, cr_stride))
-    let hstack = [0i16; 16384]
-    let hvec: Vec<i16> = if steps > 256u64 { Vec.filled<i16>(steps << 6u64, 0i16) } else { [] }
-    let use_stack = steps <= 256u64
-    if height >= 4u32 && steps > 0u64 {
-        if use_stack {
-            seed_chroma_h16(cb_plane[0u64..cb_stride], cr_plane[0u64..cr_stride], steps, mut hstack)
-        } else {
-            let hs = std.buf.slice_mut<i16>(mut hvec.items, 0u64, steps << 6u64)
-            seed_chroma_h16(cb_plane[0u64..cb_stride], cr_plane[0u64..cr_stride], steps, mut hs)
-        }
-    }
-    let ybase: u32 = 0u32
-    let base: u64 = 0
-    while ybase + 4u32 <= height {
-        let r = ybase / 2u32
-        let r0 = if r > 0u32 { r - 1u32 } else { 0u32 }
-        let r1 = r
-        let r2 = std.num.min<u32>(r + 1u32, down_h - 1u32)
-        let r3 = std.num.min<u32>(r + 2u32, down_h - 1u32)
-        let ly0 = ybase.to_u64() * y_stride
-        let ly1 = ly0 + y_stride
-        let ly2 = ly1 + y_stride
-        let ly3 = ly2 + y_stride
-        let u0 = r0.to_u64() * cb_stride
-        let u1 = r1.to_u64() * cb_stride
-        let u2 = r2.to_u64() * cb_stride
-        let u3 = r3.to_u64() * cb_stride
-        let v0 = r0.to_u64() * cr_stride
-        let v1 = r1.to_u64() * cr_stride
-        let v2 = r2.to_u64() * cr_stride
-        let v3 = r3.to_u64() * cr_stride
-        let cb_len = cb_plane.len()
-        let cr_len = cr_plane.len()
-        let cb0 = cb_plane[u0..std.num.min<u64>(u0 + cb_stride, cb_len)]
-        let cb1 = cb_plane[u1..std.num.min<u64>(u1 + cb_stride, cb_len)]
-        let cb2 = cb_plane[u2..std.num.min<u64>(u2 + cb_stride, cb_len)]
-        let cb3 = cb_plane[u3..std.num.min<u64>(u3 + cb_stride, cb_len)]
-        let cr0 = cr_plane[v0..std.num.min<u64>(v0 + cr_stride, cr_len)]
-        let cr1 = cr_plane[v1..std.num.min<u64>(v1 + cr_stride, cr_len)]
-        let cr2 = cr_plane[v2..std.num.min<u64>(v2 + cr_stride, cr_len)]
-        let cr3 = cr_plane[v3..std.num.min<u64>(v3 + cr_stride, cr_len)]
-        if use_stack {
-            render_ycc_420_quad_cached(
-                y_plane[ly0..ly0 + y_span], y_plane[ly1..ly1 + y_span],
-                y_plane[ly2..ly2 + y_span], y_plane[ly3..ly3 + y_span],
-                cb0, cb1, cb2, cb3, cr0, cr1, cr2, cr3,
-                width, down_w, steps, mut hstack, mut dst, (ybase.to_u64() - base) * row_bytes,
-            )
-        } else {
-            let hs = std.buf.slice_mut<i16>(mut hvec.items, 0u64, steps << 6u64)
-            render_ycc_420_quad_cached(
-                y_plane[ly0..ly0 + y_span], y_plane[ly1..ly1 + y_span],
-                y_plane[ly2..ly2 + y_span], y_plane[ly3..ly3 + y_span],
-                cb0, cb1, cb2, cb3, cr0, cr1, cr2, cr3,
-                width, down_w, steps, mut hs, mut dst, (ybase.to_u64() - base) * row_bytes,
-            )
-        }
-        ybase += 4u32
-        if ybase % 16 == 0 || ybase + 4 > height { base = image.rows_ready(mut sink, live, dst, base, ybase.to_u64(), row_bytes) }
+    let row_bytes = meta.w.to_u64() * 4
+    let y = from
+    while y + 4 <= to {
+        let r = y / 2
+        let rows = [if r > 0 { r - 1 } else { 0 }, r, std.num.min<u32>(r + 1, down_h - 1), std.num.min<u32>(r + 2, down_h - 1)]
+        let cb0 = plane_row(components[1], rows[0], plans[1].stride); let cb1 = plane_row(components[1], rows[1], plans[1].stride)
+        let cb2 = plane_row(components[1], rows[2], plans[1].stride); let cb3 = plane_row(components[1], rows[3], plans[1].stride)
+        let cr0 = plane_row(components[2], rows[0], plans[2].stride); let cr1 = plane_row(components[2], rows[1], plans[2].stride)
+        let cr2 = plane_row(components[2], rows[2], plans[2].stride); let cr3 = plane_row(components[2], rows[3], plans[2].stride)
+        if y == from { seed_chroma_h16(cb0, cb1, cr0, cr1, steps, mut chroma) }
+        render_ycc_420_quad_cached(
+            plane_row(components[0], y, plans[0].stride), plane_row(components[0], y + 1, plans[0].stride),
+            plane_row(components[0], y + 2, plans[0].stride), plane_row(components[0], y + 3, plans[0].stride),
+            cb0, cb1, cb2, cb3, cr0, cr1, cr2, cr3,
+            meta.w, plans[1].down_w, steps, mut chroma, mut dst, (y.to_u64() - base) * row_bytes,
+        )
+        y += 4
     }
 }
 
-priv fn render_ycc_420_into<S: image.Rows>(components: [Component], plans: [SamplePlan], meta: Metadata, mode: OutMode, mut out: Vec<u8>, mut sink: S)
-    requires meta.h % 4 == 0 {
-    if image.Rows.open(mut sink, meta.w, meta.h) {
-        let band = Vec.filled<u8>(meta.w.to_u64() * 4 * image.ROWS_BAND, 0)
-        let rows = band.view_of_mut()
-        render_ycc_420_dst(components, plans, meta, mut rows, mut sink, true)
-        return
-    }
-    jpeg_write_out_u8(mode, meta.w.to_u64() * meta.h.to_u64() * 4u64, mut out, { mut dst: [u8] => render_ycc_420_dst(components, plans, meta, mut dst, mut sink, false) })
+priv fn plane_row(comp: Component, row: u32, stride: u64) -> [u8] from { comp } {
+    let at = (row - comp.top).to_u64() * stride
+    comp.plane[at..at + stride]
 }
 
-priv fn render_generic_dst<S: image.Rows>(components: [Component], plans: [SamplePlan], meta: Metadata, out_w: u32, out_h: u32, cmyk_bias: u32, mut dst: [u8], mut sink: S, live: bool) {
+priv fn render_generic_dst(components: [Component], plans: [SamplePlan], meta: Metadata, out_w: u32, from: u32, to: u32, cmyk_bias: u32, mut dst: [u8], base: u64) {
     let is_rgb = (meta.rgb_component_ids && !meta.has_jfif && !meta.has_adobe) || (meta.has_adobe && meta.adobe_transform == 0 && !meta.has_jfif)
-    let base: u64 = 0
-    for y in 0..out_h {
+    for y in from..to {
         for x in 0..out_w {
             let at = ((y.to_u64() - base) * out_w.to_u64() + x.to_u64()) * 4
             if components.len() == 1 {
@@ -371,116 +290,5 @@ priv fn render_generic_dst<S: image.Rows>(components: [Component], plans: [Sampl
             }
             dst[at + 3] = 255
         }
-        if y % 16 == 15 || y + 1 == out_h { base = image.rows_ready(mut sink, live, dst, base, (y + 1).to_u64(), out_w.to_u64() * 4) }
     }
-}
-
-/// Controls whether a decode allocates a fresh `Vec.filled` buffer (using `calloc` for
-/// zero-initialized large pages without an explicit memset pass) or appends onto caller capacity.
-@derive(Copy, Eq)
-priv enum OutMode { Fresh, Append }
-
-/// Renders decoded JPEG components as RGBA8 pixels appended onto `out`, returning `(w, h)`.
-/// On failure `out` is left unchanged.
-pub fn render_into(mut components: Vec<Component>, meta: Metadata, options: image.JpegOptions, mut out: Vec<u8>) -> (u32, u32) fails { image.Error } {
-    render_into_mode(mut components, meta, options, .Append, mut out, mut image.Whole {})?
-}
-
-priv fn render_into_mode<S: image.Rows>(mut components: Vec<Component>, meta: Metadata, options: image.JpegOptions, mode: OutMode, mut out: Vec<u8>, mut sink: S) -> (u32, u32) fails { image.Error } {
-    let scale = options.scale
-    if scale != 1 && scale != 2 && scale != 4 && scale != 8 { fail image.Error.Unsupported }
-    let comp_len = components.len()
-    if comp_len != 1 && comp_len != 3 && comp_len != 4 { fail image.Error.Unsupported }
-    for i in 0..comp_len {
-        if components[i].plane.len() != 0 { continue }
-        let blocks = components[i].alloc_x.to_u64() * components[i].alloc_y.to_u64()
-        let cscale = component_scale(components[i], meta, scale)
-        let c2 = cscale.to_u64() * cscale.to_u64()
-        if c2 == 0 { fail image.Error.Malformed }
-        if blocks > 536_870_912u64 / c2 { fail image.Error.PixelLimit { w: meta.w, h: meta.h } }
-        if blocks > components[i].coeffs.len() / 64u64 { fail image.Error.Malformed }
-    }
-    for i in 0..comp_len {
-        if components[i].plane.len() != 0 { continue }
-        let alloc_x = components[i].alloc_x
-        let alloc_y = components[i].alloc_y
-        let cscale = component_scale(components[i], meta, scale)
-        let count = alloc_x.to_u64() * alloc_y.to_u64() * cscale.to_u64() * cscale.to_u64()
-        if count > 536_870_912 { fail image.Error.PixelLimit { w: meta.w, h: meta.h } }
-        let component = components.swap_remove(i) ?? fail image.Error.Malformed
-        let coeffs = move component.coeffs
-        component.coeffs = []
-        let quant = widen_quant(component.quant)
-        let stride = alloc_x.to_u64() * cscale.to_u64()
-        if cscale == 8 {
-            let plane: Vec<u8> = Vec.filled<u8>(count, 0u8)
-            let coeffs_view = coeffs.view_of()
-            let dst_plane = std.buf.slice_mut<u8>(mut plane.items, 0u64, count)
-            for by in 0..alloc_y { for bx in 0..alloc_x {
-                idct8_slice(coeffs_view, (by.to_u64() * alloc_x.to_u64() + bx.to_u64()) * 64, quant, options.conversion, mut dst_plane, (by * 8).to_u64() * stride + (bx * 8).to_u64(), stride)
-            } }
-            component.plane = move plane
-        } else {
-            let plane: Vec<u8> = Vec.filled(count, 0)
-            for by in 0..alloc_y { for bx in 0..alloc_x {
-                idct_block_q32(coeffs, (by.to_u64() * alloc_x.to_u64() + bx.to_u64()) * 64, quant, cscale, options.conversion, mut plane, stride, bx * cscale, by * cscale)
-            } }
-            component.plane = move plane
-        }
-        components.push(component)
-        components.swap(i, components.len() - 1)
-    }
-    let empty_plan = SamplePlan { stride: 0, down_w: 0, down_h: 0, hr: 1, vr: 1, fancy: false }
-    let plans_buf: [SamplePlan; 4] = [empty_plan; 4]
-    for i in 0..comp_len { plans_buf[i] = sample_plan(components[i], meta, scale)? }
-    let plans = plans_buf[0..comp_len]
-    if scale == 8 && comp_len == 1
-        && plans[0].hr == 1 && plans[0].vr == 1
-        && plans[0].down_w == meta.w && plans[0].down_h == meta.h {
-        render_gray_into(components[0], plans[0], meta, mode, mut out, mut sink)
-        return (meta.w, meta.h)
-    }
-    if scale == 8 && comp_len == 3
-        && !((meta.rgb_component_ids && !meta.has_jfif && !meta.has_adobe) || (meta.has_adobe && meta.adobe_transform == 0 && !meta.has_jfif))
-        && plans[0].hr == 1 && plans[0].vr == 1 && plans[1].hr == 1 && plans[1].vr == 1 && plans[2].hr == 1 && plans[2].vr == 1
-        && plans[0].down_w == meta.w && plans[0].down_h == meta.h
-        && plans[1].down_w == meta.w && plans[1].down_h == meta.h
-        && plans[2].down_w == meta.w && plans[2].down_h == meta.h {
-        render_ycc_into(components, plans, meta, mode, mut out, mut sink)
-        return (meta.w, meta.h)
-    }
-    if scale == 8 && comp_len == 3
-        && !((meta.rgb_component_ids && !meta.has_jfif && !meta.has_adobe) || (meta.has_adobe && meta.adobe_transform == 0 && !meta.has_jfif))
-        && plans[0].hr == 1 && plans[0].vr == 1
-        && plans[1].hr == 2 && plans[2].hr == 2 && plans[1].vr == plans[2].vr
-        && (plans[1].vr == 1 || plans[1].vr == 2)
-        && plans[1].fancy && plans[2].fancy && plans[1].down_w > 2
-        && plans[1].down_w == plans[2].down_w && plans[1].down_h == plans[2].down_h {
-        if plans[1].vr == 2 && plans[2].vr == 2 && plans[1].down_w > 2
-            && meta.w >= 18 && meta.h >= 4 && meta.h % 4 == 0 {
-            render_ycc_420_into(components, plans, meta, mode, mut out, mut sink)
-            return (meta.w, meta.h)
-        }
-        render_ycc_into(components, plans, meta, mode, mut out, mut sink)
-        return (meta.w, meta.h)
-    }
-    let cmyk_bias: u32 = if options.conversion == .Pillow { 127 } else { 0 }
-    let out_w = scaled_dimension(meta.w, scale)
-    let out_h = scaled_dimension(meta.h, scale)
-    let byte_count = out_w.to_u64() * out_h.to_u64() * 4u64
-    let comps_view = components.view_of()
-    if image.Rows.open(mut sink, out_w, out_h) {
-        let band = Vec.filled<u8>(out_w.to_u64() * 4 * image.ROWS_BAND, 0)
-        let rows = band.view_of_mut()
-        render_generic_dst(comps_view, plans, meta, out_w, out_h, cmyk_bias, mut rows, mut sink, true)
-        return (out_w, out_h)
-    }
-    jpeg_write_out_u8(mode, byte_count, mut out, { mut dst: [u8] => render_generic_dst(comps_view, plans, meta, out_w, out_h, cmyk_bias, mut dst, mut sink, false) })
-    (out_w, out_h)
-}
-
-pub fn render(mut components: Vec<Component>, meta: Metadata, options: image.JpegOptions) -> image.Image fails { image.Error } {
-    let pixels: Vec<u8> = []
-    let (w, h) = render_into_mode(mut components, meta, options, .Fresh, mut pixels, mut image.Whole {})?
-    image.Image { w, h, pixels: move pixels }
 }
