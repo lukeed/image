@@ -3,10 +3,7 @@ namespace shared
 const WEBP_SIDE: u32 = 16383
 
 /// Quality 101 is lossless.
-pub fn webp(source: view image.Image, quality: u32) -> Vec<u8> fails { image.Error } {
-    let w = source.w
-    let h = source.h
-    let src = source.pixels.view_of()
+pub fn webp(src: [u8], w: u32, h: u32, quality: u32) -> Vec<u8> fails { image.Error } {
     if w == 0 || h == 0 || src.len() != w.to_u64() * h.to_u64() * 4 { fail .Malformed }
     if w > WEBP_SIDE || h > WEBP_SIDE { fail .Unsupported }
     if quality > 100 {

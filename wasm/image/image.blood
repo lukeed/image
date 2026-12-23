@@ -36,7 +36,7 @@ pub fn png(src: [u8], w: u32, h: u32) -> i32 needs { shared.Host } {
 
 @export("webp")
 pub fn webp(src: [u8], w: u32, h: u32, quality: u32) -> i32 needs { shared.Host } {
-    shared.send(try shared.webp(shared.load(src, w, h), quality))
+    shared.send(try shared.webp(src, w, h, quality))
 }
 
 /// Decodes, resizes and encodes. A width or height of 0 follows the other one.
@@ -69,7 +69,7 @@ fn transform(src: [u8], caps: image.Caps, orient: bool, width: u32, height: u32,
     match format {
         0 => image.png_encode(picture)?
         1 => shared.jpeg(picture, quality, chroma)?
-        3 => shared.webp(picture, quality)?
+        3 => shared.webp(picture.pixels, picture.w, picture.h, quality)?
         _ => fail .Unsupported
     }
 }

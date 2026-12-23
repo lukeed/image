@@ -1,6 +1,8 @@
 namespace vp8l
 
-const DEPTH: u32 = 128
+/// How many earlier places to try. Photos rarely repeat, so they get fewer.
+const DEEP: u32 = 128
+const SHALLOW: u32 = 24
 
 /// Encodes RGBA pixels as a VP8L stream, without a container.
 @overflow(wrap)
@@ -14,7 +16,7 @@ pub fn encode(src: [u8], w: u32, h: u32) -> Vec<u8> {
         px.push((v & 0xff00_ff00) | ((v & 255) << 16) | ((v >> 16) & 255))
         at += 4
     }
-    encode_words(px, w, h, opaque)
+    encode_words(move px, w, h, opaque)
 }
 
 /// Encodes the alpha channel of RGBA pixels as the green channel of an opaque image.
@@ -26,11 +28,11 @@ pub fn encode_alpha(src: [u8], w: u32, h: u32) -> Vec<u8> {
         px.push(0xff00_0000 | (src[at].to_u32() << 8))
         at += 4
     }
-    encode_words(px, w, h, true)
+    encode_words(move px, w, h, true)
 }
 
 @overflow(wrap)
-fn encode_words(px: [u32], w: u32, h: u32, opaque: bool) -> Vec<u8> {
+fn encode_words(move px: Vec<u32>, w: u32, h: u32, opaque: bool) -> Vec<u8> {
     let width = w.to_u64()
     let height = h.to_u64()
     let logs = Logs.new()
@@ -45,12 +47,12 @@ fn encode_words(px: [u32], w: u32, h: u32, opaque: bool) -> Vec<u8> {
     } else if flat(px, width) {
         let b = start(w, h, opaque)
         b.put(0, 1)
-        pixels(mut b, px, width, height, true, logs)
+        pixels(mut b, px, width, height, true, DEEP, logs)
         b.finish()
         best = move b.bytes
     }
     let b = start(w, h, opaque)
-    smooth(mut b, px, width, height, logs)
+    smooth(mut b, move px, width, height, if best.len() > 0 { DEEP } else { SHALLOW }, logs)
     b.finish()
     if best.len() == 0 || b.bytes.len() < best.len() { move b.bytes } else { best }
 }
@@ -75,13 +77,14 @@ fn flat(px: [u32], width: u64) -> bool {
 
 /// Subtracts green, predicts, and removes the color correlation that is left.
 @overflow(wrap)
-fn smooth(mut b: Bits, px: [u32], width: u64, height: u64, logs: view Logs) {
+fn smooth(mut b: Bits, move px: Vec<u32>, width: u64, height: u64, depth: u32, logs: view Logs) {
     let bytes: Vec<u8> = Vec.with_capacity_u8(px.len() * 4)
     for v in px {
         let g = (v >> 8) & 255
         let rb = ((v | 0xff00_ff00) - ((g << 16) | g)) & 0x00ff_00ff
         bytes.push_u32_le((v & 0xff00_ff00) | rb)
     }
+    px = []
     b.put(1, 1)
     b.put(2, 2)
 
@@ -93,7 +96,7 @@ fn smooth(mut b: Bits, px: [u32], width: u64, height: u64, logs: view Logs) {
     b.put(0, 2)
     b.put(bits - 2, 3)
     let side: u64 = 1 << bits.to_u64()
-    pixels(mut b, modes, (width + side - 1) / side, (height + side - 1) / side, false, logs)
+    pixels(mut b, modes, (width + side - 1) / side, (height + side - 1) / side, false, SHALLOW, logs)
 
     let wide: u32 = 5
     let scales = decorrelate(mut errors, width, height, wide, mut prices)
@@ -103,10 +106,10 @@ fn smooth(mut b: Bits, px: [u32], width: u64, height: u64, logs: view Logs) {
         b.put(1, 1)
         b.put(1, 2)
         b.put(wide - 2, 3)
-        pixels(mut b, scales, (width + 31) / 32, (height + 31) / 32, false, logs)
+        pixels(mut b, scales, (width + 31) / 32, (height + 31) / 32, false, SHALLOW, logs)
     }
     b.put(0, 1)
-    pixels(mut b, errors, width, height, true, logs)
+    pixels(mut b, errors, width, height, true, depth, logs)
 }
 
 /// The distinct colors in order, when there are at most 256.
@@ -139,7 +142,7 @@ fn indexed(mut b: Bits, px: [u32], width: u64, height: u64, table: [u32], logs: 
     b.put(count.to_u32() - 1, 8)
     let steps: Vec<u32> = [table[0]]
     for i in 1..count { steps.push(minus(table[i], table[i - 1])) }
-    pixels(mut b, steps, count, 1, false, logs)
+    pixels(mut b, steps, count, 1, false, SHALLOW, logs)
     b.put(0, 1)
 
     let shift: u64 = if count <= 2 { 3 } else if count <= 4 { 2 } else if count <= 16 { 1 } else { 0 }
@@ -176,7 +179,7 @@ fn indexed(mut b: Bits, px: [u32], width: u64, height: u64, table: [u32], logs: 
             }
         }
     }
-    pixels(mut b, out, wide, height, true, logs)
+    pixels(mut b, out, wide, height, true, DEEP, logs)
 }
 
 @inline(always)
@@ -185,14 +188,14 @@ fn slot(v: u32, cache: u32) -> u64 { ((v * 0x1e35_a7bd) >> (32 - cache)).to_u64(
 
 /// Writes one image: its cache size, its tree groups when it is the main one, and its pixels.
 @overflow(wrap)
-fn pixels(mut b: Bits, px: [u32], width: u64, height: u64, main: bool, logs: view Logs) {
-    let copies = find(px, width, DEPTH, 32)
+fn pixels(mut b: Bits, px: [u32], width: u64, height: u64, main: bool, depth: u32, logs: view Logs) {
+    let copies = find(px, width, depth, 32)
     let cache: u32 = 0
     if main {
         let (best, unit) = tune(px, copies, width, logs)
         cache = best
         if unit < 24 {
-            copies = find(px, width, DEPTH, unit)
+            copies = find(px, width, depth, unit)
             let (again, _) = tune(px, copies, width, logs)
             cache = again
         }
@@ -217,7 +220,7 @@ fn pixels(mut b: Bits, px: [u32], width: u64, height: u64, main: bool, logs: vie
             b.put(bits - 2, 3)
             let map: Vec<u32> = Vec.with_capacity<u32>(groups.len())
             for g in groups { map.push(0xff00_0000 | (g << 8)) }
-            pixels(mut b, map, cols, groups.len() / cols, false, logs)
+            pixels(mut b, map, cols, groups.len() / cols, false, SHALLOW, logs)
         }
     }
     let codes: Vec<u32> = Vec.filled<u32>(counts.len(), 0)
