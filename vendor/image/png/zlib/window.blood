@@ -1,0 +1,183 @@
+/// Inflates PNG rows through a sliding window, so that neither side is in memory at one time.
+namespace image.png
+
+priv const STAGE: u64 = 65536
+priv const HISTORY: u64 = 32768
+priv const SPACE: u64 = 163_840
+
+/// Reads the payloads of consecutive `IDAT` chunks. The caller has checked all of them.
+pub struct Feed {
+    /// The next payload byte.
+    pub at: u64
+    /// Bytes left in this chunk.
+    pub left: u64
+    /// Bytes left in all chunks.
+    pub rest: u64
+}
+
+priv fn Feed.pull(mut f: Feed, data: [u8], mut dst: [u8], from: u64, to: u64) {
+    let at = from
+    while at < to {
+        if f.left == 0 {
+            f.left = std.bytes.load_u32_be(data, f.at + 4).to_u64()
+            f.at += 12
+            continue
+        }
+        let n = std.num.min<u64>(to - at, f.left)
+        copy_bytes_slice(mut dst, at, data, f.at, n)
+        at += n; f.at += n; f.left -= n; f.rest -= n
+    }
+}
+
+priv struct Stage {
+    bytes: Vec<u8>
+    len: u64
+    body: u64
+}
+
+/// Moves the unread input to the front and fills the rest.
+priv fn Stage.fill(mut s: Stage, mut feed: Feed, data: [u8], mut b: FastBits) {
+    // The bit buffer can hold up to 8 bytes that a stored block reads again.
+    let from = b.at - std.num.min<u64>(b.at, 8)
+    let bytes = s.bytes.view_of_mut()
+    move_down(mut bytes, from, s.len)
+    s.len -= from; b.at -= from
+    let n = std.num.min<u64>(STAGE - s.len, s.body)
+    feed.pull(data, mut bytes, s.len, s.len + n)
+    s.len += n; s.body -= n
+}
+
+priv struct Slide {
+    bytes: Vec<u8>
+    pos: u64
+    sent: u64
+    done: u64
+    limit: u64
+    a: u32
+    b: u32
+}
+
+/// Hands over the new bytes and keeps only the history that a match can reach.
+priv fn Slide.next(mut s: Slide, expected: u64, emit: ([u8]) -> bool) -> bool {
+    let fresh = s.bytes[s.sent..s.pos]
+    let (a, b) = adler32_update(s.a, s.b, fresh)
+    s.a = a; s.b = b
+    if !emit(fresh) { return false }
+    let from = s.pos - std.num.min<u64>(s.pos, HISTORY)
+    let bytes = s.bytes.view_of_mut()
+    move_down(mut bytes, from, s.pos)
+    s.done += from; s.pos -= from; s.sent = s.pos
+    s.limit = std.num.min<u64>(SPACE, expected - s.done)
+    true
+}
+
+priv fn move_down(mut bytes: [u8], from: u64, end: u64) {
+    if from == 0 { return }
+    let at = from
+    while at + 16 <= end {
+        std.simd.u8x16.store(std.simd.u8x16.load(bytes, at), mut bytes, at - from)
+        at += 16
+    }
+    while at < end { bytes[at - from] = bytes[at]; at += 1 }
+}
+
+/// Calls `emit` with each new part of the output. Returns false if the stream is wrong, or needs
+/// the more tolerant whole-buffer path.
+pub fn inflate_window(data: [u8], move source: Feed, expected: u64, chunks: u64, emit: ([u8]) -> bool) -> bool {
+    let feed = source
+    let size = feed.rest
+    if size < 6 { return false }
+    let mark = [0u8; 4]
+    feed.pull(data, mut mark, 0, 2)
+    let max_blocks = try { validate_zlib_rows_header(mark[0], mark[1], size, expected, chunks)? } catch { _ => return false }
+    let window = 1u64 << ((mark[0].to_u32() >> 4) + 8).to_u64()
+    let stage = Stage { bytes: Vec.filled(STAGE, 0), len: 0, body: size - 6 }
+    let out = Slide { bytes: Vec.filled(SPACE + 16, 0), pos: 0, sent: 0, done: 0, limit: std.num.min<u64>(SPACE, expected), a: 1, b: 0 }
+    let base: Vec<u32> = Vec.filled(GEN_LIT_SIZE, GNL_BAD)
+    let lit: Vec<u32> = Vec.filled(GEN_LIT_CAP, GNL_BAD)
+    let dist: Vec<u32> = Vec.filled(GEN_DIST_CAP, GNL_BAD)
+    let lengths = [0u8; 320]
+    let b = FastBits { at: 0, buf: 0, cnt: 0 }
+    let blocks: u64 = 0
+    while true {
+        blocks += 1
+        if blocks > max_blocks { return false }
+        // Large enough for any block header.
+        if stage.len - b.at < 1024 && stage.body > 0 { stage.fill(mut feed, data, mut b) }
+        let head = match fast_take(stage.bytes[0..stage.len], mut b, 3) { .Some(v) => v, .None => return false }
+        let kind = head >> 1
+        if kind == 0 {
+            let pad = b.cnt & 7
+            let at = b.at - ((b.cnt - pad) >> 3)
+            if stage.len - at < 4 { return false }
+            let sizes = std.bytes.load_u32_le(stage.bytes.view_of(), at).to_u64()
+            let left = sizes & 0xffff
+            if (left ^ 0xffff) != (sizes >> 16) { return false }
+            b = FastBits { at: at + 4, buf: 0, cnt: 0 }
+            while left > 0 {
+                if b.at == stage.len {
+                    if stage.body == 0 { return false }
+                    stage.fill(mut feed, data, mut b)
+                }
+                if out.pos == out.limit {
+                    if out.done + out.limit == expected || !out.next(expected, emit) { return false }
+                }
+                let n = std.num.min<u64>(left, std.num.min<u64>(stage.len - b.at, out.limit - out.pos))
+                let bytes = out.bytes.view_of_mut()
+                copy_bytes_slice(mut bytes, out.pos, stage.bytes.view_of(), b.at, n)
+                out.pos += n; b.at += n; left -= n
+            }
+        } else if kind == 1 || kind == 2 {
+            let hlit: u64 = 288
+            let hdist: u64 = 32
+            if kind == 1 {
+                for i in 0..144u64 { lengths[i] = 8 }
+                for i in 144..256u64 { lengths[i] = 9 }
+                for i in 256..280u64 { lengths[i] = 7 }
+                for i in 280..288u64 { lengths[i] = 8 }
+                for i in 288..320u64 { lengths[i] = 5 }
+            } else {
+                let (l, d, _) = match read_dyn_lengths(stage.bytes[0..stage.len], mut b, mut lengths) { .Some(v) => v, .None => return false }
+                hlit = l; hdist = d
+            }
+            let bs = base.view_of_mut()
+            let ls = lit.view_of_mut()
+            let ds = dist.view_of_mut()
+            let mode = build_gen_lit(lengths, hlit, mut bs, mut ls)
+            if mode == 0 || !build_gen_dist(lengths, hlit, hdist, mut ds) { return false }
+            while true {
+                let body = stage.bytes[0..stage.len]
+                let bytes = out.bytes.view_of_mut()
+                let state = if mode == 2 {
+                    decode_gen_fast(body, lit.view_of(), dist.view_of(), window, out.limit, mut b, mut out.pos, mut bytes)
+                } else {
+                    decode_gen_single(body, base.view_of(), lit.view_of(), dist.view_of(), window, out.limit, mut b, mut out.pos, mut bytes)
+                }
+                if state == 1 { break }
+                if state == 2 { return false }
+                let low = b.at + 16 > stage.len
+                if low && stage.body > 0 {
+                    stage.fill(mut feed, data, mut b)
+                    continue
+                }
+                if out.done + out.limit < expected {
+                    if !out.next(expected, emit) { return false }
+                    if !low { continue }
+                }
+                let end = out.bytes.view_of_mut()
+                if !decode_gen_tail(stage.bytes[0..stage.len], base.view_of(), lit.view_of(), dist.view_of(), window, out.limit, mut b, mut out.pos, mut end) { return false }
+                break
+            }
+        } else {
+            return false
+        }
+        if (head & 1) != 0 {
+            if out.done + out.pos != expected || stage.body != 0 { return false }
+            if b.at - (b.cnt >> 3) != stage.len { return false }
+            if !out.next(expected, emit) { return false }
+            feed.pull(data, mut mark, 0, 4)
+            return std.bytes.load_u32_be(mark, 0) == ((out.b << 16) | out.a)
+        }
+    }
+    false
+}

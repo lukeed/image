@@ -364,14 +364,14 @@ priv fn latch_table(mut component: Component, quants: [[u16; 64]], present: [boo
 
 pub fn decode_frame(data: [u8], header: image.Header, move frame: Frame, caps: image.Caps, options: image.JpegOptions) -> image.Image fails { image.Error } {
     let pixels: Vec<u8> = []
-    let (w, h) = decode_frame_mode(data, header, move frame, caps, options, .Fresh, mut pixels)?
+    let (w, h) = decode_frame_mode(data, header, move frame, caps, options, .Fresh, mut pixels, mut image.Whole {})?
     image.Image { w, h, pixels: move pixels }
 }
 
 /// Decodes a probed JPEG frame as RGBA8 pixels appended onto `out`, returning `(w, h)`.
 /// On failure `out` is left unchanged.
-pub fn decode_frame_into(data: [u8], header: image.Header, move frame: Frame, caps: image.Caps, options: image.JpegOptions, mut out: Vec<u8>) -> (u32, u32) fails { image.Error } {
-    decode_frame_mode(data, header, move frame, caps, options, .Append, mut out)?
+pub fn decode_frame_into<S: image.Rows>(data: [u8], header: image.Header, move frame: Frame, caps: image.Caps, options: image.JpegOptions, mut out: Vec<u8>, mut sink: S) -> (u32, u32) fails { image.Error } {
+    decode_frame_mode(data, header, move frame, caps, options, .Append, mut out, mut sink)?
 }
 
 @derive(Copy, Eq)
@@ -399,27 +399,27 @@ priv fn jpeg_try_write_out_u8(mode: OutMode, out_bytes: u64, mut out: Vec<u8>, f
     if failed { fail fail_err }
 }
 
-priv fn decode_baseline_ycc_kind(
+priv fn decode_baseline_ycc_kind<S: image.Rows>(
     kind: StreamKind, data: [u8], seg0: Segment, meta: Metadata,
     dc_t: [Huffman], ac_t: [Huffman],
     sc0: ScanComponent, sc1: ScanComponent, sc2: ScanComponent,
     c0: Component, c1: Component, c2: Component,
-    conv: image.JpegConversion, mut dst: [u8],
+    conv: image.JpegConversion, mut dst: [u8], mut sink: S, live: bool,
 ) fails { image.Error } {
     match kind {
         .Y420 => decode_baseline_420_stream(data, seg0, meta,
             dc_t[sc0.dc], ac_t[sc0.ac], dc_t[sc1.dc], ac_t[sc1.ac], dc_t[sc2.dc], ac_t[sc2.ac],
-            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst)?,
+            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst, mut sink, live)?,
         .Y422 => decode_baseline_422_stream(data, seg0, meta,
             dc_t[sc0.dc], ac_t[sc0.ac], dc_t[sc1.dc], ac_t[sc1.ac], dc_t[sc2.dc], ac_t[sc2.ac],
-            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst)?,
+            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst, mut sink, live)?,
         .Y444 => decode_baseline_444_stream(data, seg0, meta,
             dc_t[sc0.dc], ac_t[sc0.ac], dc_t[sc1.dc], ac_t[sc1.ac], dc_t[sc2.dc], ac_t[sc2.ac],
-            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst)?,
+            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst, mut sink, live)?,
     }
 }
 
-priv fn decode_frame_mode(data: [u8], header: image.Header, move frame: Frame, caps: image.Caps, options: image.JpegOptions, mode: OutMode, mut out: Vec<u8>) -> (u32, u32) fails { image.Error } {
+priv fn decode_frame_mode<S: image.Rows>(data: [u8], header: image.Header, move frame: Frame, caps: image.Caps, options: image.JpegOptions, mode: OutMode, mut out: Vec<u8>, mut sink: S) -> (u32, u32) fails { image.Error } {
     let scale = options.scale
     if scale != 1 && scale != 2 && scale != 4 && scale != 8 { fail image.Error.Unsupported }
     if header.w != frame.meta.w || header.h != frame.meta.h || header.channels.to_u64() != frame.components.len() {
@@ -498,8 +498,14 @@ priv fn decode_frame_mode(data: [u8], header: image.Header, move frame: Frame, c
                     let seg0 = segments[0]
                     let dc_t = frame.tables.dc.view_of()
                     let ac_t = frame.tables.ac.view_of()
+                    if image.Rows.open(mut sink, meta.w, meta.h) {
+                        let band = Vec.filled<u8>(meta.w.to_u64() * 4 * image.ROWS_BAND, 0)
+                        let rows = band.view_of_mut()
+                        decode_baseline_ycc_kind(kind, data, seg0, meta, dc_t, ac_t, sc0, sc1, sc2, c0, c1, c2, options.conversion, mut rows, mut sink, true)?
+                        return (meta.w, meta.h)
+                    }
                     jpeg_try_write_out_u8(mode, out_bytes, mut out, { mut dst: [u8] =>
-                        try { decode_baseline_ycc_kind(kind, data, seg0, meta, dc_t, ac_t, sc0, sc1, sc2, c0, c1, c2, options.conversion, mut dst)?; .Ok(()) } catch { e => .Err(e) }
+                        try { decode_baseline_ycc_kind(kind, data, seg0, meta, dc_t, ac_t, sc0, sc1, sc2, c0, c1, c2, options.conversion, mut dst, mut sink, false)?; .Ok(()) } catch { e => .Err(e) }
                     })?
                     return (meta.w, meta.h)
                 }
@@ -527,8 +533,14 @@ priv fn decode_frame_mode(data: [u8], header: image.Header, move frame: Frame, c
                     let seg0 = segments[0]
                     let dc_t = frame.tables.dc.view_of()
                     let ac_t = frame.tables.ac.view_of()
+                    if image.Rows.open(mut sink, meta.w, meta.h) {
+                        let band = Vec.filled<u8>(meta.w.to_u64() * 4 * image.ROWS_BAND, 0)
+                        let rows = band.view_of_mut()
+                        decode_baseline_gray_stream(data, seg0, meta, dc_t[sc0.dc], ac_t[sc0.ac], c0.quant, c0.alloc_x, options.conversion, mut rows, mut sink, true)?
+                        return (meta.w, meta.h)
+                    }
                     jpeg_try_write_out_u8(mode, out_bytes, mut out, { mut dst: [u8] =>
-                        try { decode_baseline_gray_stream(data, seg0, meta, dc_t[sc0.dc], ac_t[sc0.ac], c0.quant, c0.alloc_x, options.conversion, mut dst)?; .Ok(()) } catch { e => .Err(e) }
+                        try { decode_baseline_gray_stream(data, seg0, meta, dc_t[sc0.dc], ac_t[sc0.ac], c0.quant, c0.alloc_x, options.conversion, mut dst, mut sink, false)?; .Ok(()) } catch { e => .Err(e) }
                     })?
                     return (meta.w, meta.h)
                 }
@@ -538,5 +550,5 @@ priv fn decode_frame_mode(data: [u8], header: image.Header, move frame: Frame, c
         decode_scan(data, mut frame.components, frame.tables.dc, frame.tables.ac, scan, segments, frame.meta, options, mut scan_work)?
     }
     if scan_count == 0 || frame.meta.scanned != (1u32 << header.channels.to_u32()) - 1 { fail image.Error.Malformed }
-    render_into_mode(mut frame.components, frame.meta, options, mode, mut out)?
+    render_into_mode(mut frame.components, frame.meta, options, mode, mut out, mut sink)?
 }

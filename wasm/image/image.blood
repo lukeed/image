@@ -8,15 +8,38 @@ pub fn inspect(src: [u8]) -> i32 needs { shared.Host } {
 @export("decode")
 pub fn decode(src: [u8], pixels: u32, scale: u32, orient: bool) -> i32 needs { shared.Host } {
     let out: Vec<u8> = []
-    let result = try read(src, image.Caps { max_pixels: pixels.to_u64() }, scale, mut out)
+    let result = try read(src, shared.caps(pixels), scale, mut out, mut Shrink { w: 0, h: 0, filter: 0, rows: [] })
     shared.show(src, result, move out, orient)
 }
 
-fn read(src: [u8], caps: image.Caps, scale: u32, mut out: Vec<u8>) -> image.Header fails { image.Error } {
+fn read(src: [u8], caps: image.Caps, scale: u32, mut out: Vec<u8>, mut sink: Shrink) -> image.Header fails { image.Error } {
     if src.len() > 1 && src[0] == 0xff && src[1] == 0xd8 {
-        return image.jpeg_append(src, caps, image.JpegOptions { scale }, mut out)?
+        return image.jpeg_rows(src, caps, image.JpegOptions { scale }, mut out, mut sink)?
+    }
+    if src.len() > 1 && src[0] == 0x89 && src[1] == 'P' {
+        return image.png_rows(src, caps, mut out, mut sink)?
     }
     image.decode_into(src, caps, mut out)?
+}
+
+/// Resizes the rows of a larger picture while the decoder makes them.
+struct Shrink {
+    w: u32
+    h: u32
+    filter: u32
+    rows: Vec<image.Resampler>
+}
+
+impl image.Rows for Shrink {
+    fn open(mut s: Shrink, w: u32, h: u32) -> bool {
+        if s.w == 0 || s.h == 0 || s.w >= w || s.h >= h { return false }
+        s.rows = try { [image.Resampler.new(w, h, s.w, s.h, shared.kind(s.filter)?)?] } catch { _ => [] }
+        s.rows.len() > 0
+    }
+    fn push(mut s: Shrink, rows: [u8]) {
+        if s.rows.len() > 0 { s.rows[0].push(rows) }
+    }
+    fn drop(mut s: Shrink) { s.rows = [] }
 }
 
 @export("resize")
@@ -42,7 +65,7 @@ pub fn webp(src: [u8], w: u32, h: u32, quality: u32) -> i32 needs { shared.Host 
 /// Decodes, resizes and encodes. A width or height of 0 follows the other one.
 @export("convert")
 pub fn convert(src: [u8], pixels: u32, orient: bool, width: u32, height: u32, filter: u32, format: u32, quality: u32, chroma: u32) -> i32 needs { shared.Host } {
-    shared.send(try transform(src, image.Caps { max_pixels: pixels.to_u64() }, orient, width, height, filter, format, quality, chroma))
+    shared.send(try transform(src, shared.caps(pixels), orient, width, height, filter, format, quality, chroma))
 }
 
 fn transform(src: [u8], caps: image.Caps, orient: bool, width: u32, height: u32, filter: u32, format: u32, quality: u32, chroma: u32) -> Vec<u8> fails { image.Error } {
@@ -51,16 +74,17 @@ fn transform(src: [u8], caps: image.Caps, orient: bool, width: u32, height: u32,
     let (across, down) = if turn >= 5 { (height, width) } else { (width, height) }
     let (w, h) = fit(head.w, head.h, across, down)
 
-    // A JPEG can skip detail that the resize drops anyway. Twice the size keeps the result sharp.
+    // A JPEG can skip detail that the resize drops anyway. At 1.5 times the size, the result stays sharp.
     let scale: u32 = 8
     if head.format == .Jpeg {
         for n in [4u32, 2, 1] {
-            if head.w.to_u64() * n.to_u64() >= w.to_u64() * 16 && head.h.to_u64() * n.to_u64() >= h.to_u64() * 16 { scale = n }
+            if head.w.to_u64() * n.to_u64() >= w.to_u64() * 12 && head.h.to_u64() * n.to_u64() >= h.to_u64() * 12 { scale = n }
         }
     }
     let out: Vec<u8> = []
-    let real = read(src, caps, scale, mut out)?
-    let picture = image.Image { w: real.w, h: real.h, pixels: move out }
+    let sink = Shrink { w, h, filter, rows: [] }
+    let real = read(src, caps, scale, mut out, mut sink)?
+    let picture = if sink.rows.len() > 0 { (sink.rows.pop() ?? fail .Malformed).finish()? } else { image.Image { w: real.w, h: real.h, pixels: move out } }
     if w != picture.w || h != picture.h { picture = shared.resize(picture, w, h, filter)? }
     if turn != 1 {
         let pixels = shared.upright(picture.pixels, w.to_u64(), h.to_u64(), turn)

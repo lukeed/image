@@ -669,15 +669,15 @@ priv fn try_soa_zlib_inflate_into(z: [u8], expected: u64, max_blocks: u64, min_c
     ok
 }
 
-priv fn validate_zlib_rows_header(z: [u8], expected: u64, chunks: u64) -> u64 fails { image.Error } {
-    if z.len() < 6 { fail image.Error.Malformed }
-    let cmf = z[0].to_u32()
-    let flg = z[1].to_u32()
+priv fn validate_zlib_rows_header(cmf_byte: u8, flg_byte: u8, size: u64, expected: u64, chunks: u64) -> u64 fails { image.Error } {
+    if size < 6 { fail image.Error.Malformed }
+    let cmf = cmf_byte.to_u32()
+    let flg = flg_byte.to_u32()
     if (cmf & 15u32) != 8u32 || (cmf >> 4) > 7u32 || (cmf * 256u32 + flg) % 31u32 != 0u32 {
         fail image.Error.Malformed
     }
     if (flg & 0x20u32) != 0u32 { fail image.Error.Unsupported }
-    if expected / (258 * 4) > z.len() - 2 { fail image.Error.Malformed }
+    if expected / (258 * 4) > size - 2 { fail image.Error.Malformed }
     let limit = std.compress.deflate.DEFAULT_MAX_BLOCKS
     std.num.min<u64>(limit, expected + std.num.min<u64>(chunks, limit))
 }
@@ -691,7 +691,8 @@ pub fn inflate_rows(z: [u8], expected: u64, chunks: u64) -> Vec<u8> fails { imag
 /// bytes so 8-bit RGB decode can expand RGB to RGBA8 in place without a second
 /// full-frame allocation or page-fault sweep.
 pub fn inflate_rows_with_cap(z: [u8], expected: u64, min_cap: u64, chunks: u64) -> Vec<u8> fails { image.Error } {
-    let max_blocks = validate_zlib_rows_header(z, expected, chunks)?
+    if z.len() < 6 { fail image.Error.Malformed }
+    let max_blocks = validate_zlib_rows_header(z[0], z[1], z.len(), expected, chunks)?
     if z[0] == 0x78 && z[1] == 0x01 && z.len() * 10u64 < expected * 9u64 {
         if try_fast_inflate_cap(z, expected, max_blocks, min_cap) is .Some(bytes) { return bytes }
     }
@@ -717,7 +718,8 @@ pub fn inflate_rows_with_cap(z: [u8], expected: u64, min_cap: u64, chunks: u64) 
 /// Like `inflate_rows_with_cap`, appending `expected` bytes onto `out` (reusing its capacity when
 /// available) and restoring `out.len()` on failure.
 pub fn inflate_rows_into(z: [u8], expected: u64, min_cap: u64, chunks: u64, mut out: Vec<u8>) fails { image.Error } {
-    let max_blocks = validate_zlib_rows_header(z, expected, chunks)?
+    if z.len() < 6 { fail image.Error.Malformed }
+    let max_blocks = validate_zlib_rows_header(z[0], z[1], z.len(), expected, chunks)?
     let base = out.len()
     errdefer out.truncate(base)
     if z[0] == 0x78 && z[1] == 0x01 && z.len() * 10u64 < expected * 9u64 {

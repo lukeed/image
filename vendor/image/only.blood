@@ -21,19 +21,29 @@ pub fn webp_inspect(bytes: [u8], caps: Caps) -> Header fails { Error } {
 
 /// Appends the pixels to `out`. The size in the header is after `options.scale`.
 pub fn jpeg_append(bytes: [u8], caps: Caps, options: JpegOptions, mut out: Vec<u8>) -> Header fails { Error } {
+    jpeg_rows(bytes, caps, options, mut out, mut Whole {})?
+}
+
+/// Like `jpeg_append`, but `sink` can take the rows instead of `out`.
+pub fn jpeg_rows<S: Rows>(bytes: [u8], caps: Caps, options: JpegOptions, mut out: Vec<u8>, mut sink: S) -> Header fails { Error } {
     if !is_jpeg(bytes) { fail Error.Unsupported }
     let (header, frame) = jpeg.read_frame(bytes, caps)?
-    let (w, h) = jpeg.decode_frame_into(bytes, header, move frame, caps, options, mut out)?
+    let (w, h) = jpeg.decode_frame_into(bytes, header, move frame, caps, options, mut out, mut sink)?
     Header { w, h, ..header }
 }
 
 pub fn png_append(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { Error } {
+    png_rows(bytes, caps, mut out, mut Whole {})?
+}
+
+/// Like `png_append`, but `sink` can take the rows instead of `out`.
+pub fn png_rows<S: Rows>(bytes: [u8], caps: Caps, mut out: Vec<u8>, mut sink: S) -> Header fails { Error } {
     if !is_png(bytes) { fail Error.Unsupported }
     let source = png_source(bytes, caps)?
     let header = source.header
     let _ = pixel_bytes(header.w, header.h, caps.max_pixels)?
     let .Png(frame) = move source.raster else { fail Error.Malformed }
-    png_decode_frame_into(bytes, header, frame, caps, .Libpng, mut out)?
+    png_decode_frame_into(bytes, header, frame, caps, .Libpng, mut out, mut sink)?
     header
 }
 

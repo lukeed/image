@@ -77,7 +77,7 @@ is freely granted, provided that this notice is preserved.
 
 ## libwebp
 
-`wasm/vp8` is a port of parts of libwebp's lossy encoder: its transforms, quantizer settings, segment analysis and rate weights.
+`wasm/vp8` is a port of parts of libwebp's lossy encoder: its transforms, quantizer settings, segment analysis and rate weights. `wasm/vp8l` follows ideas from its lossless encoder.
 
 Copyright (c) 2010, Google Inc. All rights reserved.
 

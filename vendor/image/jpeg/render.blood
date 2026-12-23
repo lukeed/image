@@ -410,11 +410,13 @@ pub fn render_gray_row(plane: [u8], src_off: u64, width: u32, mut dst: [u8], row
 }
 
 @overflow(wrap)
-priv fn render_gray_dst(comp: Component, plan: SamplePlan, meta: Metadata, mut dst: [u8]) {
+priv fn render_gray_dst<S: image.Rows>(comp: Component, plan: SamplePlan, meta: Metadata, mut dst: [u8], mut sink: S, live: bool) {
     let plane = comp.plane.view_of()
     let row_bytes = meta.w.to_u64() * 4u64
+    let base: u64 = 0
     for y in 0..meta.h {
-        render_gray_row(plane, y.to_u64() * plan.stride, meta.w, mut dst, y.to_u64() * row_bytes)
+        render_gray_row(plane, y.to_u64() * plan.stride, meta.w, mut dst, (y.to_u64() - base) * row_bytes)
+        if y % 16 == 15 || y + 1 == meta.h { base = image.rows_ready(mut sink, live, dst, base, (y + 1).to_u64(), row_bytes) }
     }
 }
 
@@ -432,18 +434,24 @@ priv fn jpeg_write_out_u8(mode: OutMode, size: u64, mut out: Vec<u8>, f: (mut [u
     })
 }
 
-priv fn render_gray_into(comp: Component, plan: SamplePlan, meta: Metadata, mode: OutMode, mut out: Vec<u8>) {
-    jpeg_write_out_u8(mode, meta.w.to_u64() * meta.h.to_u64() * 4u64, mut out, { mut dst: [u8] => render_gray_dst(comp, plan, meta, mut dst) })
+priv fn render_gray_into<S: image.Rows>(comp: Component, plan: SamplePlan, meta: Metadata, mode: OutMode, mut out: Vec<u8>, mut sink: S) {
+    if image.Rows.open(mut sink, meta.w, meta.h) {
+        let band = Vec.filled<u8>(meta.w.to_u64() * 4 * image.ROWS_BAND, 0)
+        let rows = band.view_of_mut()
+        render_gray_dst(comp, plan, meta, mut rows, mut sink, true)
+        return
+    }
+    jpeg_write_out_u8(mode, meta.w.to_u64() * meta.h.to_u64() * 4u64, mut out, { mut dst: [u8] => render_gray_dst(comp, plan, meta, mut dst, mut sink, false) })
 }
 
 priv fn render_gray(comp: Component, plan: SamplePlan, meta: Metadata) -> image.Image {
     let pixels: Vec<u8> = []
-    render_gray_into(comp, plan, meta, .Fresh, mut pixels)
+    render_gray_into(comp, plan, meta, .Fresh, mut pixels, mut image.Whole {})
     image.Image { w: meta.w, h: meta.h, pixels: move pixels }
 }
 
 @overflow(wrap)
-priv fn render_ycc_dst(components: [Component], plans: [SamplePlan], meta: Metadata, mut dst: [u8]) {
+priv fn render_ycc_dst<S: image.Rows>(components: [Component], plans: [SamplePlan], meta: Metadata, mut dst: [u8], mut sink: S, live: bool) {
     let double = plans[1].hr == 2
     let vertical = plans[1].vr == 2
     let y_plane = components[0].plane.view_of()
@@ -453,8 +461,11 @@ priv fn render_ycc_dst(components: [Component], plans: [SamplePlan], meta: Metad
     let cr_len = cr_plane.len()
     let width = meta.w
     let down_w = plans[1].down_w
+    let base: u64 = 0
+    let row_bytes = width.to_u64() * 4
     for y in 0..meta.h {
-        let row = y.to_u64() * width.to_u64() * 4
+        if y > 0 && y % 16 == 0 { base = image.rows_ready(mut sink, live, dst, base, y.to_u64(), row_bytes) }
+        let row = (y.to_u64() - base) * row_bytes
         let luma = y.to_u64() * plans[0].stride
         let near = if vertical { y / 2 } else { y }
         let far = if !vertical { near } else if y % 2 == 0 {
@@ -521,6 +532,7 @@ priv fn render_ycc_dst(components: [Component], plans: [SamplePlan], meta: Metad
             x += 1
         }
     }
+    let _ = image.rows_ready(mut sink, live, dst, base, meta.h.to_u64(), row_bytes)
 }
 
 @inline

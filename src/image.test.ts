@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { crc32 } from "node:zlib";
 
 import { Image, ImageError } from "../dist/index.js";
 import { Jpeg } from "../dist/jpeg.js";
@@ -19,6 +20,30 @@ function picture(width: number, height: number, alpha = false): Pixels {
         (y * width + x) * 4,
       );
   return { width, height, data };
+}
+
+/** Cuts the pixel data of a PNG into chunks of `size` bytes. */
+function split(png: Uint8Array, size: number) {
+  let input = Buffer.from(png);
+  let output = [input.subarray(0, 8)];
+  for (let at = 8; at < input.length;) {
+    let end = at + 12 + input.readUInt32BE(at);
+    let name = input.subarray(at + 4, at + 8);
+    let step = name.toString() === "IDAT" ? size : end;
+    for (let from = at + 8; from < end - 4 || from === at + 8; from += step) {
+      let body = Buffer.concat([
+        name,
+        input.subarray(from, Math.min(from + step, end - 4)),
+      ]);
+      let length = Buffer.alloc(4);
+      let sum = Buffer.alloc(4);
+      length.writeUInt32BE(body.length - 4);
+      sum.writeUInt32BE(crc32(body));
+      output.push(length, body, sum);
+    }
+    at = end;
+  }
+  return new Uint8Array(Buffer.concat(output));
 }
 
 /** The mean difference of the color channels. */
@@ -158,6 +183,45 @@ test("convert a jpeg at a smaller scale", () => {
   let bytes = image.jpeg(source, { quality: 95 });
   let output = image.decode(image.convert(bytes, { to: "png", width: 90 }));
   expect(drift(output, image.resize(source, { width: 90 }))).toBeLessThan(2);
+});
+
+test("convert gives the same pixels as the separate steps", () => {
+  let photo = picture(900, 640);
+  let clear = picture(900, 640);
+  for (let n = 900 * 400 * 4 + 3; n < clear.data.length; n += 4)
+    clear.data[n] = n >> 4;
+  let files = [
+    split(image.png(photo), 1000),
+    split(image.png(clear), 70_000),
+    image.jpeg(photo, { quality: 90 }),
+    image.jpeg(photo, { quality: 90, chroma: "4:4:4" }),
+  ];
+  let sizes = [
+    { width: 700 },
+    { width: 899, height: 450 },
+    { width: 890, height: 520 },
+  ];
+  for (let bytes of files)
+    for (let size of sizes)
+      for (let filter of ["lanczos", "box"] as const) {
+        let steps = image.resize(image.decode(bytes), { ...size, filter });
+        expect(image.convert(bytes, { to: "png", ...size, filter })).toEqual(
+          image.png(steps),
+        );
+      }
+});
+
+test("a png with many small chunks", async () => {
+  let source = picture(200, 200);
+  for (let n = 0; n < source.data.length; n++)
+    source.data[n] = Math.imul(n, 0x9e3779b1) >>> 24;
+  let bytes = split(image.png(source), 4);
+  expect(bytes.length).toBeGreaterThan(5000 * 16);
+  expect(image.decode(bytes)).toEqual(source);
+  expect((await Png.init()).decode(bytes)).toEqual(source);
+  expect(image.convert(bytes, { to: "png", width: 90 })).toEqual(
+    image.png(image.resize(source, { width: 90 })),
+  );
 });
 
 test("convert turns a photo upright", () => {

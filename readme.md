@@ -11,7 +11,7 @@ let image = await Image.init();
 let output = image.convert(bytes, { to: "webp", width: 320 });
 ```
 
-`convert` keeps the pixels inside Wasm, so it needs much less memory than the separate steps. Use those when you want the pixels:
+`convert` keeps the pixels inside Wasm, so it needs much less memory than the separate steps. When it makes a PNG or JPEG smaller, it reads a few rows at a time and never holds the whole picture. A progressive JPEG or an interlaced PNG still needs more. Use those when you want the pixels:
 
 ```ts
 let photo = image.decode(bytes);
@@ -38,13 +38,13 @@ let jpeg = await Jpeg.init();
 let output = jpeg.encode(pixels, { quality: 80 });
 ```
 
-| Import | Has | Gzip |
-| --- | --- | ---: |
-| `@lukeed/image` | everything | 374 kB |
-| `@lukeed/image/jpeg` | `inspect`, `decode`, `encode` | 72 kB |
-| `@lukeed/image/png` | `inspect`, `decode`, `encode` | 141 kB |
-| `@lukeed/image/webp` | `inspect`, `decode`, `encode` | 119 kB |
-| `@lukeed/image/resize` | `resize` | 39 kB |
+| Import                 | Has                           |   Gzip |
+| ---------------------- | ----------------------------- | -----: |
+| `@lukeed/image`        | everything                    | 412 kB |
+| `@lukeed/image/jpeg`   | `inspect`, `decode`, `encode` |  71 kB |
+| `@lukeed/image/png`    | `inspect`, `decode`, `encode` | 143 kB |
+| `@lukeed/image/webp`   | `inspect`, `decode`, `encode` | 130 kB |
+| `@lukeed/image/resize` | `resize`                      |  38 kB |
 
 Each one has its own copy of the shared code. If you need three or more, the full build is about the same size.
 

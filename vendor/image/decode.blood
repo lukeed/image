@@ -43,9 +43,9 @@ priv fn decode_raster_verified(bytes: [u8], header: Header, move raster: Raster,
 priv fn decode_raster_into(bytes: [u8], header: Header, move raster: Raster, caps: Caps, rendering: Vp8Rendering, mut out: Vec<u8>) fails { Error } {
     match move raster {
         .Jpeg(frame) => {
-            let _ = jpeg.decode_frame_into(bytes, header, move frame, caps, JpegOptions {}, mut out)?
+            let _ = jpeg.decode_frame_into(bytes, header, move frame, caps, JpegOptions {}, mut out, mut Whole {})?
         },
-        .Png(frame) => png_decode_frame_into(bytes, header, frame, caps, .Libpng, mut out)?,
+        .Png(frame) => png_decode_frame_into(bytes, header, frame, caps, .Libpng, mut out, mut Whole {})?,
         .Vp8(frame) => vp8_decode_into(bytes, header, frame, rendering, mut out)?,
         .Vp8L(frame) => webp_lossless_into(bytes, header, frame, mut out)?,
         other => {
@@ -78,7 +78,7 @@ pub fn decode_jpeg_into(bytes: [u8], caps: Caps, options: JpegOptions, mut out: 
     let source = image_source(bytes, caps)?
     let header = source.header
     let .Jpeg(frame) = move source.raster else { fail Error.Unsupported }
-    jpeg.decode_frame_into(bytes, header, move frame, caps, options, mut out)?
+    jpeg.decode_frame_into(bytes, header, move frame, caps, options, mut out, mut Whole {})?
 }
 
 priv fn verify_source_raster(bytes: [u8], move source: Source, caps: Caps) -> (Header, Raster) fails { Error } {

@@ -1,0 +1,225 @@
+namespace image
+
+/// Receives decoded RGBA8 rows from top to bottom, so that a decoder need not keep the picture.
+pub trait Rows {
+    /// Returns false to get the whole picture in the output buffer instead.
+    fn open(mut r: Self, w: u32, h: u32) -> bool
+    fn push(mut r: Self, rows: [u8])
+    /// The rows so far were wrong. The decoder now writes the whole picture instead.
+    fn drop(mut r: Self)
+}
+
+/// Always asks for the whole picture.
+@derive(Copy)
+pub struct Whole {}
+
+impl Rows for Whole {
+    @inline(always)
+    fn open(mut _r: Whole, _w: u32, _h: u32) -> bool { false }
+    @inline(always)
+    fn push(mut _r: Whole, _rows: [u8]) {}
+    @inline(always)
+    fn drop(mut _r: Whole) {}
+}
+
+/// Rows `base..upto` of `dst` are ready. Returns the row that `dst` starts at from now on.
+@inline
+pub fn rows_ready<S: Rows>(mut sink: S, live: bool, dst: [u8], base: u64, upto: u64, row: u64) -> u64 {
+    if !live { return 0 }
+    Rows.push(mut sink, dst[0..(upto - base) * row])
+    upto
+}
+
+/// The largest number of rows that a JPEG decoder has ready at one time.
+pub const ROWS_BAND: u64 = 16
+
+/// Resamples rows as they arrive. It keeps only the rows that one output row needs.
+pub struct Resampler {
+    priv from_w: u32
+    priv from_h: u32
+    priv w: u32
+    priv h: u32
+    priv tall: bool
+    priv across: FilterPlan
+    priv down: FilterPlan
+    priv slots: u64
+    priv mask: u64
+    priv batch: u32
+    priv ring: Vec<u8>
+    priv premul: Vec<u8>
+    priv line: Vec<u8>
+    priv pixels: Vec<u8>
+    priv y: u32
+    priv taken: u32
+    priv translucent: bool
+    priv opaque_rows: u32
+}
+
+pub fn Resampler.new(from_w: u32, from_h: u32, w: u32, h: u32, filter: Filter) -> Resampler fails { Error } {
+    if w == 0 || h == 0 || from_w == 0 || from_h == 0 || filter == .Nearest { fail Error.Unsupported }
+    let bytes = pixel_bytes(w, h, DEFAULT_MAX_PIXELS)?
+    // Byte rounding makes pass order observable. Match Pillow 13's rule.
+    let dy = from_h.to_i64() - h.to_i64()
+    let dx = from_w.to_i64() - w.to_i64()
+    let tall = w == from_w || (h != from_h && dy > 0 && dy > dx * 2)
+    let _ = if tall { pixel_bytes(from_w, h, DEFAULT_MAX_PIXELS)? } else { pixel_bytes(w, from_h, DEFAULT_MAX_PIXELS)? }
+    let across = if w == from_w {
+        FilterPlan {
+            windows: [], weights: [], pair_weights: [], pair_offset: [], has_pairs: false,
+            mode: .General, int_lo: 0, int_hi: 0, int_count: 0, int_off: 0,
+            int_sym: false, live_start: [], ring_span: 0, preserves_255: true,
+        }
+    } else {
+        plan_axis(from_w, w, filter, w, if tall { h } else { from_h }, true)?
+    }
+    let down = plan_axis(from_h, h, filter, if tall { from_w } else { w }, h, false)?
+    let batch: u32 = if tall || has_fast_horiz(across) { 1 } else if across.has_pairs { 8 } else { 4 }
+    let (slots, mask) = ring_geom(down.ring_span, from_h, batch - 1)
+    let span = if tall { from_w.to_u64() * 4 } else { w.to_u64() * 4 }
+    Resampler {
+        from_w, from_h, w, h, tall, across, down, slots, mask, batch,
+        ring: Vec.filled(slots * span, 0), premul: [],
+        line: Vec.filled(if tall && w != from_w { span } else { 0 }, 0),
+        pixels: Vec.filled(bytes, 0),
+        y: 0, taken: 0, translucent: false, opaque_rows: 0,
+    }
+}
+
+/// Takes the next rows of the source, any number of them.
+pub fn Resampler.push(mut r: Resampler, rows: [u8]) {
+    let stride = r.from_w.to_u64() * 4
+    let count = std.num.min<u64>(rows.len() / stride, (r.from_h - r.taken).to_u64()).to_u32()
+    let at: u32 = 0
+    while at < count {
+        let rest = count - at
+        let start = if r.y < r.h { r.down.live_start[r.y.to_u64()] } else { r.from_h }
+        if r.taken < start {
+            let skip = std.num.min<u32>(rest, start - r.taken)
+            if !r.translucent && !opaque_fast(rows[at.to_u64() * stride..(at + skip).to_u64() * stride]) { mark(mut r) }
+            r.taken += skip; at += skip
+            continue
+        }
+        if emit(mut r) { continue }
+        let room = if r.mask == 0 { rest } else {
+            let used = r.taken - start
+            if r.slots.to_u32() > used { r.slots.to_u32() - used } else { 1 }
+        }
+        let most = std.num.min<u32>(r.batch, std.num.min<u32>(rest, room))
+        let n: u32 = if most == 8 { 8 } else if most >= 4 { 4 } else { most }
+        let band = rows[at.to_u64() * stride..(at + n).to_u64() * stride]
+        if r.tall { keep(mut r, band) } else { shrink(mut r, band, n) }
+        r.taken += n; at += n
+    }
+    while emit(mut r) {}
+}
+
+/// Call this after the last row.
+pub fn Resampler.finish(move r: Resampler) -> Image fails { Error } {
+    if r.y != r.h || r.taken != r.from_h { fail Error.Malformed }
+    if r.translucent && r.opaque_rows > 0 && !(r.across.preserves_255 && r.down.preserves_255) {
+        let head = r.pixels.slice_mut(0, r.opaque_rows.to_u64() * r.w.to_u64() * 4)
+        unpremultiply(mut head)
+    }
+    Image { w: r.w, h: r.h, pixels: move r.pixels }
+}
+
+priv fn mark(mut r: Resampler) {
+    r.translucent = true
+    r.opaque_rows = r.y
+}
+
+priv fn keep(mut r: Resampler, row: [u8]) {
+    let stride = r.from_w.to_u64() * 4
+    if !r.translucent && !opaque_fast(row) { mark(mut r) }
+    let at = ring_off(r.taken, stride, r.mask)
+    let slot = r.ring.slice_mut(at, at + stride)
+    if r.translucent { premul_row(row, mut slot) } else { let _ = std.slice.copy_bytes(mut slot, row) }
+}
+
+priv fn shrink(mut r: Resampler, band: [u8], n: u32) {
+    let stride = r.from_w.to_u64() * 4; let pitch = r.w.to_u64() * 4
+    if r.batch == 1 {
+        let at = ring_off(r.taken, pitch, r.mask)
+        if !r.translucent {
+            let slot = r.ring.slice_mut(at, at + pitch)
+            if horiz_row_fast(band, r.across, mut slot, true) { return }
+            mark(mut r)
+        }
+        if r.premul.len() == 0 { r.premul = Vec.filled(stride, 0) }
+        let clean = r.premul.slice_mut(0, stride)
+        premul_row(band, mut clean)
+        let slot = r.ring.slice_mut(at, at + pitch)
+        let _ = horiz_row_fast(r.premul.view_of(), r.across, mut slot, false)
+        return
+    }
+    if !r.translucent {
+        let ring = r.ring.slice_mut(0, r.slots * pitch)
+        shrink_rows(band, stride, r.across, n, r.taken, pitch, r.mask, mut ring)
+        if opaque_fast(band) { return }
+        mark(mut r)
+    }
+    if r.premul.len() == 0 { r.premul = Vec.filled(r.batch.to_u64() * stride, 0) }
+    let clean = r.premul.slice_mut(0, n.to_u64() * stride)
+    premul_row(band, mut clean)
+    let ring = r.ring.slice_mut(0, r.slots * pitch)
+    shrink_rows(r.premul[0..n.to_u64() * stride], stride, r.across, n, r.taken, pitch, r.mask, mut ring)
+}
+
+priv fn shrink_rows(band: [u8], stride: u64, plan: view FilterPlan, n: u32, first: u32, pitch: u64, mask: u64, mut ring: [u8]) {
+    let windows = plan.windows.view_of(); let weights = plan.weights.view_of()
+    let pairs = plan.pair_weights.view_of(); let offsets = plan.pair_offset.view_of()
+    let at = [0u64; 8]
+    for i in 0..n { at[i.to_u64()] = ring_off(first + i, pitch, mask) }
+    if n == 8 {
+        horiz_8rows_pairs(band, 0, stride, stride, windows, weights, pairs, offsets, mut ring, at)
+        return
+    }
+    if n == 4 {
+        horiz_4rows_general(
+            band[0..stride], band[stride..stride * 2], band[stride * 2..stride * 3], band[stride * 3..stride * 4],
+            windows, weights, pairs, offsets, plan.has_pairs, mut ring, at[0], at[1], at[2], at[3],
+        )
+        return
+    }
+    for i in 0..n.to_u64() {
+        horiz_row_general(band[i * stride..(i + 1) * stride], windows, weights, pairs, offsets, plan.has_pairs, mut ring[at[i]..at[i] + pitch])
+    }
+}
+
+/// Writes the next output row if its source rows are here.
+priv fn emit(mut r: Resampler) -> bool {
+    if r.y >= r.h { return false }
+    let y = r.y
+    let pair = (!r.tall || r.w == r.from_w) && can_vert_up2_pair(r.down, y)
+    let end = win_end(r.down.windows[y.to_u64()])
+    if pair { end = std.num.max<u32>(end, win_end(r.down.windows[(y + 1).to_u64()])) }
+    if r.taken < end { return false }
+    let pitch = r.w.to_u64() * 4
+    let span = if r.tall { r.from_w.to_u64() * 4 } else { pitch }
+    let at = y.to_u64() * pitch
+    if pair {
+        let all = r.pixels.slice_mut(0, r.h.to_u64() * pitch)
+        vert_up2_pair_dispatch(r.ring.view_of(), span, r.mask, r.down, y, mut all, at, at + pitch)
+        if r.translucent {
+            let both = r.pixels.slice_mut(at, at + pitch * 2)
+            unpremultiply(mut both)
+        }
+        r.y += 2
+        return true
+    }
+    let out = r.pixels.slice_mut(at, at + pitch)
+    r.y += 1
+    if !r.tall || r.w == r.from_w {
+        vert_row_dispatch(r.ring.view_of(), span, r.mask, r.down, y, mut out, r.translucent)
+        return true
+    }
+    let line = r.line.slice_mut(0, span)
+    vert_row_dispatch(r.ring.view_of(), span, r.mask, r.down, y, mut line, false)
+    if has_fast_horiz(r.across) {
+        let _ = horiz_row_fast(r.line.view_of(), r.across, mut out, false)
+    } else {
+        horiz_row_general(r.line.view_of(), r.across.windows.view_of(), r.across.weights.view_of(), r.across.pair_weights.view_of(), r.across.pair_offset.view_of(), r.across.has_pairs, mut out)
+    }
+    if r.translucent { unpremultiply(mut out) }
+    true
+}

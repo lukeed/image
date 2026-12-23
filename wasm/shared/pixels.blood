@@ -3,7 +3,11 @@ namespace shared
 pub fn load(src: [u8], w: u32, h: u32) -> image.Image { image.Image { w, h, pixels: src.to_vec() } }
 
 pub fn resize(source: view image.Image, w: u32, h: u32, filter: u32) -> image.Image fails { image.Error } {
-    let kind: image.Filter = match filter {
+    image.resample(source, w, h, kind(filter)?)?
+}
+
+pub fn kind(filter: u32) -> image.Filter fails { image.Error } {
+    match filter {
         0 => .Lanczos
         1 => .Nearest
         2 => .Box
@@ -11,7 +15,6 @@ pub fn resize(source: view image.Image, w: u32, h: u32, filter: u32) -> image.Im
         4 => .Bicubic
         _ => fail .Unsupported
     }
-    image.resample(source, w, h, kind)?
 }
 
 pub fn resize_bytes(src: [u8], w: u32, h: u32, width: u32, height: u32, filter: u32) -> Vec<u8> fails { image.Error } {

@@ -12,7 +12,7 @@
 
 - JPEG output is quality 80 with 4:2:0 chroma, and lossy WebP is quality 80. That number means something different in each library, so compare sizes in the "same quality" table. `@jsquash/jpeg` runs twice: with its defaults, and with a baseline file.
 - Resize is Lanczos3 without linear light. `@jsquash/resize` uses linear light by default, so the benchmark turns that off.
-- "File to file" is decode, resize & encode together, with whatever shortcuts a library has. `@lukeed/image` uses `convert`, which decodes a JPEG at a smaller scale when that leaves at least twice the target size. sharp and Bun.Image do something similar on their own.
+- "File to file" is decode, resize & encode together, with whatever shortcuts a library has. `@lukeed/image` uses `convert`, which decodes a JPEG at a smaller scale when that leaves at least 1.5 times the target size. sharp and Bun.Image do something similar on their own.
 - Bun.Image never gives out raw pixels, so it has no decode or resize times. Its encoders read an uncompressed BMP, and that small cost is in its times.
 - sharp is native code, limited to one thread. It's there for reference.
 - In "Browser (Canvas)", `convertToBlob` picks the encoder settings, and its WebP at quality 1 is lossless in Chromium.
