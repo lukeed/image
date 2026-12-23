@@ -26,6 +26,8 @@ for (let [name, target] of Object.entries(BUILDS)) {
 await Promise.all(work);
 for (let name of ["wasm.d.ts", "package.json"])
   await copyFile(join(ROOT, "src", name), join(OUT, name));
+for (let name of ["license", "notices.md"])
+  await copyFile(join(ROOT, name), join(OUT, name));
 
 function file(name: string) {
   return join(OUT, `${name}.wasm`);
