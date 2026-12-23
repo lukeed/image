@@ -409,13 +409,13 @@ priv enum OutMode { Fresh, Append }
 
 /// The fastest renderer that fits this picture.
 priv fn choose_painter(components: [Component], plans: [SamplePlan], meta: Metadata, scale: u32) -> Painter {
-    if scale != 8 || plans[0].hr != 1 || plans[0].vr != 1 { return .Generic }
+    if plans[0].hr != 1 || plans[0].vr != 1 { return .Generic }
     if components.len() == 1 { return .Gray }
     let is_rgb = (meta.rgb_component_ids && !meta.has_jfif && !meta.has_adobe) || (meta.has_adobe && meta.adobe_transform == 0 && !meta.has_jfif)
     if components.len() != 3 || is_rgb || plans[1].hr != plans[2].hr || plans[1].vr != plans[2].vr { return .Generic }
     if plans[1].hr == 1 && plans[1].vr == 1 { return .Ycc }
     if plans[1].hr != 2 || plans[1].vr > 2 || !plans[1].fancy || plans[1].down_w <= 2 { return .Generic }
-    if plans[1].vr == 2 && meta.w >= 18 && meta.h >= 4 && meta.h % 4 == 0 { return .Ycc420 }
+    if scale == 8 && plans[1].vr == 2 && meta.w >= 18 && meta.h >= 4 && meta.h % 4 == 0 { return .Ycc420 }
     .Ycc
 }
 
@@ -426,10 +426,10 @@ priv fn paint(painter: Painter, components: [Component], plans: [SamplePlan], me
         .Gray => {
             let plane = components[0].plane.view_of()
             for y in from..to {
-                render_gray_row(plane, (y - components[0].top).to_u64() * plans[0].stride, meta.w, mut dst, (y.to_u64() - base) * meta.w.to_u64() * 4)
+                render_gray_row(plane, (y - components[0].top).to_u64() * plans[0].stride, out_w, mut dst, (y.to_u64() - base) * out_w.to_u64() * 4)
             }
         },
-        .Ycc => render_ycc_dst(components, plans, meta, from, to, mut dst, base),
+        .Ycc => render_ycc_dst(components, plans, out_w, from, to, mut dst, base),
         .Ycc420 => {
             let rows = chroma.view_of_mut()
             render_ycc_420_dst(components, plans, meta, from, to, steps, mut rows, mut dst, base)
@@ -439,7 +439,7 @@ priv fn paint(painter: Painter, components: [Component], plans: [SamplePlan], me
 }
 
 @overflow(wrap)
-priv fn render_ycc_dst(components: [Component], plans: [SamplePlan], meta: Metadata, from: u32, to: u32, mut dst: [u8], base: u64) {
+priv fn render_ycc_dst(components: [Component], plans: [SamplePlan], width: u32, from: u32, to: u32, mut dst: [u8], base: u64) {
     let double = plans[1].hr == 2
     let vertical = plans[1].vr == 2
     let y_plane = components[0].plane.view_of()
@@ -447,7 +447,6 @@ priv fn render_ycc_dst(components: [Component], plans: [SamplePlan], meta: Metad
     let cr_plane = components[2].plane.view_of()
     let cb_len = cb_plane.len()
     let cr_len = cr_plane.len()
-    let width = meta.w
     let down_w = plans[1].down_w
     let row_bytes = width.to_u64() * 4
     for y in from..to {
@@ -467,7 +466,7 @@ priv fn render_ycc_dst(components: [Component], plans: [SamplePlan], meta: Metad
             continue
         }
         if double {
-            let left_end = std.num.min<u32>(2, meta.w)
+            let left_end = std.num.min<u32>(2, width)
             while x < left_end {
                 let cb = sample_with_plan(components[1], plans[1], x, y)
                 let cr = sample_with_plan(components[2], plans[2], x, y)
@@ -506,7 +505,7 @@ priv fn render_ycc_dst(components: [Component], plans: [SamplePlan], meta: Metad
             render_ycc_444_row(y_plane, luma, cb_plane, u, cr_plane, v, width, mut dst, row)
             continue
         }
-        while x < meta.w {
+        while x < width {
             let cb = sample_with_plan(components[1], plans[1], x, y)
             let cr = sample_with_plan(components[2], plans[2], x, y)
             let (r, g, b) = ycc_rgb(y_plane[luma + x.to_u64()].to_i32(), cb.to_i32(), cr.to_i32())
