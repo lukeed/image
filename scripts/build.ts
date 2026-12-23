@@ -11,7 +11,7 @@ process.env.BLOOD_WASM_LD ??= await rust();
 $.cwd(ROOT);
 await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT);
-await $`blood build pixels --opt 3 --emit cdylib --target wasm32-unknown-unknown -o ${FILE}`;
+await $`blood build pixels --opt s --emit cdylib --target wasm32-unknown-unknown -o ${FILE}`;
 await $`wasm-opt -O3 --mvp-features --enable-simd --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug --strip-producers ${FILE} -o ${FILE}`;
 
 await $`bun --bun tsc -p tsconfig.json`;
