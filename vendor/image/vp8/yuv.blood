@@ -705,7 +705,7 @@ priv fn vp8_decode_into(data: [u8], header: Header, frame: WebpFrame, rendering:
 }
 
 /// Appends the pixels to `out`, or passes the rows to `sink` if it wants them.
-priv fn vp8_fancy_into<S: Rows>(data: [u8], header: Header, frame: WebpFrame, mut out: Vec<u8>, mut sink: S) fails { Error } {
+priv fn vp8_fancy_into<S: Rows>(data: [u8], header: Header, frame: WebpFrame, mut out: Vec<u8>, mut sink: S) needs { Drain } fails { Error } {
     let canvas_bytes = pixel_bytes(header.w, header.h, MAX_RASTER_PIXELS)?
     if header.w == 0 || header.h == 0 || frame.w == 0 || frame.h == 0 { fail Error.Malformed }
     if frame.left > header.w || frame.w > header.w - frame.left
@@ -736,7 +736,7 @@ priv fn vp8_fancy_into<S: Rows>(data: [u8], header: Header, frame: WebpFrame, mu
     let canvas_w = header.w
     let blend = frame.blend && has_alpha
     let covers = left == 0 && top == 0 && frame.w == header.w && frame.h == header.h
-    if covers && dec.mbh >= 2 && Rows.open(mut sink, header.w, header.h) {
+    if covers && dec.mbh >= 2 && rows_open(mut sink, header.w, header.h) {
         let band: Vec<u8> = Vec.filled(header.w.to_u64() * 4 * VP8_BAND, 0)
         let dst = band.view_of_mut()
         vp8_decode_frame_body(vp8_data, mut dec, first_partition, 2, 0, 0, canvas_w, alpha_view, mut dst, blend, true, mut sink)?

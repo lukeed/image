@@ -278,14 +278,15 @@ priv fn Encoder.replay(mut e: Encoder, mut sink: Encoder) -> bool {
     let expected = e.y * e.stride
     if !e.photo {
         let band = image.PngBand.new(e.w, h, layout)
-        return band.push(e.raw[0..expected], [], mut sink)
+        return provide { image.Dry } { band.push(e.raw[0..expected], [], mut sink) }
     }
     e.stream[0].close()
     let size = e.stream[0].out.len() - 41
-    image.png_stream(e.stream[0].out.view_of(), Feed { at: 41, left: size, rest: size }, expected, 0xffff_ffff, e.w, h, layout, [], mut sink)
+    provide { image.Dry } { image.png_stream(e.stream[0].out.view_of(), Feed { at: 41, left: size, rest: size }, expected, 0xffff_ffff, e.w, h, layout, [], mut sink) }
 }
 
 impl image.Rows for Encoder {
+    fn away(_e: Encoder) -> bool { false }
     fn open(mut _e: Encoder, _w: u32, _h: u32) -> bool { true }
     fn push(mut e: Encoder, rows: [u8]) { e.push(rows) }
     fn drop(mut e: Encoder) { e.broken = true }

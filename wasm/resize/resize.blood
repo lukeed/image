@@ -1,6 +1,6 @@
 namespace resize_build
 
 @export("resize")
-pub fn resize(src: [u8], w: u32, h: u32, width: u32, height: u32, filter: u32) -> i32 needs { shared.Host } {
-    shared.send(try shared.resize_bytes(src, w, h, width, height, filter))
+pub fn resize(w: u32, h: u32, width: u32, height: u32, filter: u32) -> i32 needs { shared.Host } {
+    shared.resize(w, h, width, height, filter)
 }

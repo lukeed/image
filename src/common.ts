@@ -102,7 +102,7 @@ export class ImageError extends Error {
 }
 
 type Input = [pointer: number, length: number];
-type Source = [...Input, width: number, height: number];
+type Source = [width: number, height: number];
 
 export type Read = {
   inspect(...input: Input): number;
@@ -162,7 +162,7 @@ export function decode(
   checkLimit(limit);
   if (![1, 0.5, 0.25, 0.125].includes(scale))
     throw new RangeError(`Invalid scale: ${scale}`);
-  let [head, data] = run(engine, bytes, (wasm, ...input) =>
+  let [data, head] = run(engine, bytes, (wasm, ...input) =>
     wasm.decode(...input, limit, scale * 8, orient ? 1 : 0),
   );
   let { width, height } = info(head);
@@ -232,12 +232,10 @@ export function webpInput({ quality = 80, lossless }: WebpOptions): number {
 
 export function run<T>(
   engine: Engine<T>,
-  input: Uint8Array | Uint8ClampedArray,
+  input: Uint8Array,
   call: (wasm: T, ...input: Input) => number,
 ): Bytes[] {
-  let { code, output } = engine.run(input, call);
-  if (code < 0) throw new ImageError(CODES[-code - 1]);
-  return output;
+  return settle(engine.read(input, call));
 }
 
 export function check(name: string, value: number, min: number, max: number) {
@@ -260,9 +258,12 @@ function encode<T>(
     throw new RangeError(
       `Expected ${width * height * 4} bytes of pixels, not ${data.length}`,
     );
-  return run(engine, data, (wasm, ...input) =>
-    call(wasm, ...input, width, height),
-  );
+  return settle(engine.write(data, (wasm) => call(wasm, width, height)));
+}
+
+function settle({ code, output }: { code: number; output: Bytes[] }): Bytes[] {
+  if (code < 0) throw new ImageError(CODES[-code - 1]);
+  return output;
 }
 
 function info(head: Bytes): Info {

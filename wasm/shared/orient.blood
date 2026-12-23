@@ -10,6 +10,15 @@ pub fn orientation(src: [u8], format: image.Format) -> u8 {
     }
 }
 
+/// Like `orientation`, from the first bytes of the file.
+pub fn tilt(src: [u8]) -> u8 {
+    if src.len() < 12 { return 1 }
+    if src[0] == 0xff && src[1] == 0xd8 { return jpeg_orientation(src) }
+    if src[0] == 0x89 && src[1] == 'P' { return png_orientation(src) }
+    if std.bytes.load_u32_be(src, 0) == 0x5249_4646 { return webp_orientation(src) }
+    1
+}
+
 fn jpeg_orientation(src: [u8]) -> u8 {
     let at: u64 = 2
     while at + 4 <= src.len() {

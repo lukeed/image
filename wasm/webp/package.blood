@@ -6,7 +6,7 @@ Package {
         Dep { name: "shared", source: .Path { path: "../shared" } },
     ]
     ffi: Ffi {
-        symbols: ["inspect", "decode", "webp", "emit"]
+        symbols: ["inspect", "decode", "webp", "start", "emit", "pull"]
         common: Link { ld_flags: ["--allow-undefined"] }
     }
 }

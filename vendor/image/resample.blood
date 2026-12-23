@@ -1,6 +1,6 @@
 namespace image
 
-/// Pillow-compatible RGBA8 resampling. Unlike resize's high-precision Lanczos3,
+/// RGBA8 resampling, within a level or two of Pillow. Unlike resize's high-precision Lanczos3,
 /// non-nearest filters round to premultiplied bytes between passes.
 @derive(Copy, Eq, Show)
 pub enum Filter { Nearest, Box, Bilinear, Hamming, Bicubic, Lanczos, Mks2013, Mks2021 }
@@ -24,14 +24,13 @@ priv fn nearest_down2_row(src: [u8], mut dst: [u8], dst_w: u64) {
     }
 }
 
-priv fn nearest(source: view Image, w: u32, h: u32, bytes: u64) -> Image {
+priv fn nearest(src: [u8], from_w: u32, from_h: u32, w: u32, h: u32, bytes: u64) -> Vec<u8> {
     let pixels: Vec<u8> = Vec.filled(bytes, 0)
-    let src = source.pixels.view_of()
-    let src_stride = source.w.to_u64() * 4; let dst_stride = w.to_u64() * 4
-    let dx = source.w.to_f64() / w.to_f64(); let dy = source.h.to_f64() / h.to_f64()
-    let is_same_w = w == source.w
-    let is_up2 = w.to_u64() == source.w.to_u64() * 2 && dx == 0.5
-    let is_dn2 = source.w.to_u64() == w.to_u64() * 2 && dx == 2.0
+    let src_stride = from_w.to_u64() * 4; let dst_stride = w.to_u64() * 4
+    let dx = from_w.to_f64() / w.to_f64(); let dy = from_h.to_f64() / h.to_f64()
+    let is_same_w = w == from_w
+    let is_up2 = w.to_u64() == from_w.to_u64() * 2 && dx == 0.5
+    let is_dn2 = from_w.to_u64() == w.to_u64() * 2 && dx == 2.0
     let x_off: Vec<u32> = Vec.with_capacity(if is_same_w || is_up2 || is_dn2 { 0 } else { w.to_u64() })
     if !(is_same_w || is_up2 || is_dn2) {
         let sx = dx * 0.5
@@ -52,7 +51,7 @@ priv fn nearest(source: view Image, w: u32, h: u32, bytes: u64) -> Image {
             if is_same_w {
                 let _ = std.slice.copy_bytes(mut d_row, s_row)
             } else if is_up2 {
-                dup_pixels_2x(s_row, mut d_row, source.w.to_u64())
+                dup_pixels_2x(s_row, mut d_row, from_w.to_u64())
             } else if is_dn2 {
                 nearest_down2_row(s_row, mut d_row, w.to_u64())
             } else {
@@ -75,98 +74,25 @@ priv fn nearest(source: view Image, w: u32, h: u32, bytes: u64) -> Image {
         }
         sy_f += dy
     }
-    Image { w, h, pixels: move pixels }
+    pixels
 }
 
-// --- Streaming drivers with speculative opaque execution ---
-
-priv fn filter_horizontal_only(source: view Image, w: u32, filter: Filter, bytes: u64) -> Image fails { Error } {
-    let h = source.h
-    let plan = plan_axis(source.w, w, filter, w, h, true)?
-    let fast_h = has_fast_horiz(plan)
-    let pixels: Vec<u8> = Vec.filled(bytes, 0)
-    let src = source.pixels.view_of()
-    let stride = source.w.to_u64() * 4; let pitch = w.to_u64() * 4
-    let band_rows: u64 = if fast_h { 1 } else { std.num.min<u64>(4, h.to_u64()) }
-    let pm_buf: Vec<u8> = []
-    let translucent = false; let prefix_y: u32 = 0
-    let windows = plan.windows.view_of(); let weights = plan.weights.view_of()
-    let pw = plan.pair_weights.view_of(); let po = plan.pair_offset.view_of()
-    let y: u32 = 0
-    while y < h {
-        if fast_h {
-            let s_row = src[y.to_u64() * stride..(y.to_u64() + 1) * stride]
-            let d_row = pixels.slice_mut(y.to_u64() * pitch, (y.to_u64() + 1) * pitch)
-            if translucent {
-                let pm = pm_buf.slice_mut(0, stride)
-                premul_row(s_row, mut pm)
-                let _ = horiz_row_fast(pm, plan, mut d_row, false)
-                unpremultiply(mut d_row)
-            } else if !horiz_row_fast(s_row, plan, mut d_row, true) {
-                translucent = true; prefix_y = y; pm_buf = Vec.filled(stride, 0)
-                let pm = pm_buf.slice_mut(0, stride)
-                premul_row(s_row, mut pm)
-                let _ = horiz_row_fast(pm, plan, mut d_row, false)
-                unpremultiply(mut d_row)
-            }
-            y += 1
-        } else {
-            let rows = std.num.min<u32>(band_rows.to_u32(), h - y)
-            let s_band = src[y.to_u64() * stride..(y + rows).to_u64() * stride]
-            if !translucent && !opaque_fast(s_band) {
-                translucent = true; prefix_y = y; pm_buf = Vec.filled(band_rows * stride, 0)
-            }
-            let use_src: [u8] = if translucent {
-                let pm = pm_buf.slice_mut(0, rows.to_u64() * stride)
-                premul_row(s_band, mut pm)
-                pm
-            } else {
-                s_band
-            }
-            if rows == 4 {
-                let b = y.to_u64() * pitch
-                let dst_all = pixels.slice_mut(0, bytes)
-                horiz_4rows_general(
-                    use_src[0..stride], use_src[stride..stride * 2], use_src[stride * 2..stride * 3], use_src[stride * 3..stride * 4],
-                    windows, weights, pw, po, plan.has_pairs,
-                    mut dst_all, b, b + pitch, b + pitch * 2, b + pitch * 3,
-                )
-            } else {
-                for r in 0..rows {
-                    let ru = r.to_u64()
-                    let b = (y + r).to_u64() * pitch
-                    let d_row = pixels.slice_mut(b, b + pitch)
-                    horiz_row_general(use_src[ru * stride..(ru + 1) * stride], windows, weights, pw, po, plan.has_pairs, mut d_row)
-                }
-            }
-            if translucent {
-                let d_band = pixels.slice_mut(y.to_u64() * pitch, (y + rows).to_u64() * pitch)
-                unpremultiply(mut d_band)
-            }
-            y += rows
-        }
-    }
-    if translucent && prefix_y > 0 && !plan.preserves_255 {
-        let p_slice = pixels.slice_mut(0, prefix_y.to_u64() * pitch)
-        unpremultiply(mut p_slice)
-    }
-    Image { w, h, pixels: move pixels }
-}
-
-/// Resample straight RGBA8 with Pillow's pixel centers and byte rounding.
+/// Resample straight RGBA8 with Pillow's pixel centers. The weights have 16 bits.
 /// Identity and nearest-neighbor sampling preserve RGB even at zero alpha.
 pub fn resample(source: view Image, w: u32, h: u32, filter: Filter) -> Image fails { Error } {
+    let _ = source_bytes(source, DEFAULT_MAX_PIXELS)?
+    Image { w, h, pixels: resample_bytes(source.pixels, source.w, source.h, w, h, filter)? }
+}
+
+pub fn resample_bytes(pixels: [u8], from_w: u32, from_h: u32, w: u32, h: u32, filter: Filter) -> Vec<u8> fails { Error } {
     if w == 0 || h == 0 { fail Error.Unsupported }
     let bytes = pixel_bytes(w, h, DEFAULT_MAX_PIXELS)?
-    let _ = source_bytes(source, DEFAULT_MAX_PIXELS)?
-    if w == source.w && h == source.h { return Image { w, h, pixels: source.pixels.clone() } }
-    if filter == .Nearest { return nearest(source, w, h, bytes) }
-    if h == source.h && w != source.w {
-        return filter_horizontal_only(source, w, filter, bytes)?
-    }
-    let rows = Resampler.new(source.w, source.h, w, h, filter, false)?
+    if pixels.len() != pixel_bytes(from_w, from_h, DEFAULT_MAX_PIXELS)? { fail Error.Malformed }
+    if w == from_w && h == from_h { return pixels.to_vec() }
+    if filter == .Nearest { return nearest(pixels, from_w, from_h, w, h, bytes) }
+    let rows = Resampler.new(from_w, from_h, w, h, filter)?
     let out = Keep { pixels: Vec.with_capacity_u8(bytes) }
-    rows.push(source.pixels.view_of(), mut out)
-    rows.finish(mut out)?
-    Image { w, h, pixels: move out.pixels }
+    rows.push(pixels, mut out)
+    rows.finish()?
+    move out.pixels
 }

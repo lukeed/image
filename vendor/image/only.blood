@@ -25,7 +25,7 @@ pub fn jpeg_append(bytes: [u8], caps: Caps, options: JpegOptions, mut out: Vec<u
 }
 
 /// Like `jpeg_append`, but `sink` can take the rows instead of `out`.
-pub fn jpeg_rows<S: Rows>(bytes: [u8], caps: Caps, options: JpegOptions, mut out: Vec<u8>, mut sink: S) -> Header fails { Error } {
+pub fn jpeg_rows<S: Rows>(bytes: [u8], caps: Caps, options: JpegOptions, mut out: Vec<u8>, mut sink: S) -> Header needs { Drain } fails { Error } {
     if !is_jpeg(bytes) { fail Error.Unsupported }
     let (header, frame) = jpeg.read_frame(bytes, caps)?
     let (w, h) = jpeg.decode_frame_into(bytes, header, move frame, caps, options, mut out, mut sink)?
@@ -37,7 +37,7 @@ pub fn png_append(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { E
 }
 
 /// Like `png_append`, but `sink` can take the rows instead of `out`.
-pub fn png_rows<S: Rows>(bytes: [u8], caps: Caps, mut out: Vec<u8>, mut sink: S) -> Header fails { Error } {
+pub fn png_rows<S: Rows>(bytes: [u8], caps: Caps, mut out: Vec<u8>, mut sink: S) -> Header needs { Drain } fails { Error } {
     if !is_png(bytes) { fail Error.Unsupported }
     let source = png_source(bytes, caps)?
     let header = source.header
@@ -68,7 +68,7 @@ pub fn webp_append(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { 
 }
 
 /// Like `webp_append`, but `sink` can take the rows of a lossy picture instead of `out`.
-pub fn webp_rows<S: Rows>(bytes: [u8], caps: Caps, mut out: Vec<u8>, mut sink: S) -> Header fails { Error } {
+pub fn webp_rows<S: Rows>(bytes: [u8], caps: Caps, mut out: Vec<u8>, mut sink: S) -> Header needs { Drain } fails { Error } {
     if !is_webp(bytes) { fail Error.Unsupported }
     let source = webp_source(bytes, caps)?
     let header = source.header

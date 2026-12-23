@@ -66,7 +66,7 @@ priv fn keep_table(mut pool: Vec<Huffman>, tables: [Huffman], index: u32) -> u32
 priv fn decode_bands<S: image.Rows>(
     data: [u8], mut components: Vec<Component>, mut passes: Vec<Pass>, pool: [Huffman], meta: Metadata,
     options: image.JpegOptions, mut dst: [u8], mut sink: S, live: bool,
-) fails { image.Error } {
+) needs { image.Drain } fails { image.Error } {
     let count = components.len()
     let out_w = scaled_dimension(meta.w, options.scale)
     let out_h = scaled_dimension(meta.h, options.scale)

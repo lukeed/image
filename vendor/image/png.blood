@@ -684,7 +684,7 @@ priv fn png_band_rows(h: u64, stride: u64) -> u64 {
 }
 
 /// Takes the next filtered bytes. Returns false if a row is wrong.
-pub fn PngBand.push<S: Rows>(mut b: PngBand, bytes: [u8], colors: [u32], mut sink: S) -> bool {
+pub fn PngBand.push<S: Rows>(mut b: PngBand, bytes: [u8], colors: [u32], mut sink: S) -> bool needs { Drain } {
     let at: u64 = 0
     while at < bytes.len() && b.y < b.h {
         let rows = std.num.min<u64>(b.most, b.h - b.y)
@@ -699,7 +699,7 @@ pub fn PngBand.push<S: Rows>(mut b: PngBand, bytes: [u8], colors: [u32], mut sin
         let pass = PngPass { x0: 0, y0: 0, dx: 1, dy: 1, w: b.w, h: rows.to_u32(), joined: b.y > 0 }
         let fine = try { png_decode_pass(mut raw, mut from, pass, b.w, b.layout, colors, mut pixels)?; true } catch { _ => false }
         if !fine { return false }
-        Rows.push(mut sink, b.rgba[0..rows * b.w.to_u64() * 4])
+        rows_push(mut sink, b.rgba[0..rows * b.w.to_u64() * 4])
         let above = b.raw.view_of_mut()
         copy_row_nonoverlap(mut above, rows * b.stride, 0, b.stride)
         b.have = b.stride
@@ -709,7 +709,7 @@ pub fn PngBand.push<S: Rows>(mut b: PngBand, bytes: [u8], colors: [u32], mut sin
 }
 
 /// Decodes a few rows at a time into `sink`. Returns false if the caller must try the whole picture.
-pub fn png_stream<S: Rows>(data: [u8], move feed: png.Feed, expected: u64, chunks: u64, w: u32, h: u32, layout: PngLayout, colors: [u32], mut sink: S) -> bool {
+pub fn png_stream<S: Rows>(data: [u8], move feed: png.Feed, expected: u64, chunks: u64, w: u32, h: u32, layout: PngLayout, colors: [u32], mut sink: S) -> bool needs { Drain } {
     let band = PngBand.new(w, h, layout)
     png.inflate_window(data, move feed, expected, chunks, { bytes => band.push(bytes, colors, mut sink) })
 }
@@ -759,7 +759,7 @@ priv const PNG_SMALL: u64 = 8_388_608
 
 /// `windowed` allows the paths that never hold all the filtered rows. They reject a few streams
 /// that the other path accepts, so a failure there starts again without them.
-priv fn png_decode_frame_into<S: Rows>(data: [u8], header: Header, frame: PngFrame, caps: Caps, conversion: PngConversion, mut out: Vec<u8>, mut sink: S, windowed: bool) fails { Error } {
+priv fn png_decode_frame_into<S: Rows>(data: [u8], header: Header, frame: PngFrame, caps: Caps, conversion: PngConversion, mut out: Vec<u8>, mut sink: S, windowed: bool) needs { Drain } fails { Error } {
     if header.w == 0 || header.h == 0 || header.w > 0x7fff_ffff || header.h > 0x7fff_ffff { fail Error.Malformed }
     let rgba_bytes = pixel_bytes(header.w, header.h, caps.max_pixels)?
     let depth = frame.depth.to_u32()
@@ -824,7 +824,7 @@ priv fn png_decode_frame_into<S: Rows>(data: [u8], header: Header, frame: PngFra
     }
     let layout = PngLayout { depth, color, channels, conversion, transparent_gray, transparent_rgb }
     let colors = palette_packed[0..palette_entries]
-    let live = windowed && interlace == 0 && rgba_bytes > PNG_SMALL && Rows.open(mut sink, header.w, header.h)
+    let live = windowed && interlace == 0 && rgba_bytes > PNG_SMALL && rows_open(mut sink, header.w, header.h)
     let weave = windowed && interlace == 1
     let packed = first.len
     let idat = data[first.payload..first.payload + first.len]

@@ -7,6 +7,32 @@ pub trait Rows {
     fn push(mut r: Self, rows: [u8])
     /// The rows so far were wrong. The decoder now writes the whole picture instead.
     fn drop(mut r: Self)
+    /// The rows go to `Drain`, and not to `push`. A trait can't call a service.
+    fn away(r: Self) -> bool
+}
+
+/// Takes rows straight out of the decoder, for a sink with `away`.
+pub service Drain {
+    fn start(bytes: u64)
+    fn write(rows: [u8])
+}
+
+/// For a sink without `away`.
+pub layer Dry: Drain {
+    fn start(_bytes: u64) {}
+    fn write(_rows: [u8]) {}
+}
+
+/// Returns false if the sink wants the whole picture.
+pub fn rows_open<S: Rows>(mut sink: S, w: u32, h: u32) -> bool needs { Drain } {
+    if !Rows.open(mut sink, w, h) { return false }
+    if Rows.away(sink) { Drain.start(w.to_u64() * h.to_u64() * 4) }
+    true
+}
+
+@inline
+pub fn rows_push<S: Rows>(mut sink: S, rows: [u8]) needs { Drain } {
+    if Rows.away(sink) { Drain.write(rows) } else { Rows.push(mut sink, rows) }
 }
 
 /// Always asks for the whole picture.
@@ -20,13 +46,15 @@ impl Rows for Whole {
     fn push(mut _r: Whole, _rows: [u8]) {}
     @inline(always)
     fn drop(mut _r: Whole) {}
+    @inline(always)
+    fn away(_r: Whole) -> bool { false }
 }
 
 /// Rows `base..upto` of `dst` are ready. Returns the row that `dst` starts at from now on.
 @inline
-pub fn rows_ready<S: Rows>(mut sink: S, live: bool, dst: [u8], base: u64, upto: u64, row: u64) -> u64 {
+pub fn rows_ready<S: Rows>(mut sink: S, live: bool, dst: [u8], base: u64, upto: u64, row: u64) -> u64 needs { Drain } {
     if !live { return 0 }
-    Rows.push(mut sink, dst[0..(upto - base) * row])
+    rows_push(mut sink, dst[0..(upto - base) * row])
     upto
 }
 
@@ -40,10 +68,123 @@ impl Rows for Keep {
     }
     fn push(mut k: Keep, rows: [u8]) { k.pixels.push_bytes(rows) }
     fn drop(mut k: Keep) { k.pixels = [] }
+    fn away(_k: Keep) -> bool { false }
 }
 
 /// The largest number of rows that a JPEG decoder has ready at one time.
 pub const ROWS_BAND: u64 = 16
+
+/// The weights of one axis. Output `i` adds `counts[i]` inputs from `starts[i]`.
+priv struct Axis {
+    starts: Vec<u32>
+    counts: Vec<u32>
+    /// The first row or column that output `i` or a later one needs.
+    live: Vec<u32>
+    /// Two 16-bit weights each. `at` has the first one of every output, and the end.
+    pairs: Vec<i32>
+    at: Vec<u32>
+    shift: i32
+    span: u32
+    /// How far the kernel reads.
+    reach: u32
+}
+
+/// `group` is how many inputs the kernel reads at one time, 2 or 4. Weights of 0 fill the last group.
+priv fn Axis.new(from: u32, to: u32, filter: Filter, group: u32) -> Axis fails { Error } {
+    let scale = from.to_f64() / to.to_f64()
+    let stretch = std.f64.max(1.0, scale)
+    let reach = radius(filter) * stretch
+    let most = std.num.min<u64>(from.to_u64(), 2 * reach.ceil().to_u64() + 1) + group.to_u64()
+    if to.to_u64() * (most * 6 + 16) > PLAN_BYTES { fail Error.PixelLimit { w: from, h: to } }
+    let starts: Vec<u32> = Vec.with_capacity(to.to_u64())
+    let counts: Vec<u32> = Vec.with_capacity(to.to_u64())
+    let exact: Vec<f32> = Vec.with_capacity(to.to_u64() * most)
+    let peak = 0.0f32
+    for out in 0..to {
+        let center = (out.to_f64() + 0.5) * scale
+        let first = std.num.min<u32>(std.f64.max(0.0, center - reach + 0.5).to_u32(), from - 1)
+        let end = std.num.max<u32>(std.f64.min(from.to_f64(), center + reach + 0.5).to_u32(), first + 1)
+        let base = exact.len()
+        let total: f64 = 0.0
+        for i in first..end {
+            let weight = filter_weight(filter, (i.to_f64() - center + 0.5) / stretch)
+            exact.push(weight.to_f32())
+            total += weight
+        }
+        if total == 0.0 { exact[base] = 1.0f32; total = 1.0 }
+        for i in base..exact.len() {
+            let weight = (exact[i].to_f64() / total).to_f32()
+            exact[i] = weight
+            peak = std.f32.max(peak, if weight < 0.0f32 { -weight } else { weight })
+        }
+        starts.push(first)
+        counts.push(end - first)
+    }
+    let shift: i32 = 14
+    while shift < 20 && peak * (2i32 << shift).to_f32() < 32000.0f32 { shift += 1 }
+    let one = (1i32 << shift).to_f64()
+
+    let pairs: Vec<i32> = Vec.with_capacity(to.to_u64() * (most / 2 + 1))
+    let at: Vec<u32> = Vec.with_capacity(to.to_u64() + 1)
+    let taps: Vec<i32> = Vec.with_capacity(most)
+    let next: u64 = 0; let reach: u32 = 0
+    for out in 0..to.to_u64() {
+        taps.clear()
+        // Rounding the running total makes the weights add up to exactly 1.
+        let sum: f64 = 0.0; let used: i32 = 0
+        for _ in 0..counts[out] {
+            sum += exact[next].to_f64()
+            next += 1
+            let upto = (sum * one).round().to_i32()
+            taps.push(upto - used)
+            used = upto
+        }
+        taps[taps.len() / 2] += (1i32 << shift) - used
+        let lo: u64 = 0; let hi = taps.len()
+        while lo + 1 < hi && taps[lo] == 0 { lo += 1 }
+        while hi > lo + 1 && taps[hi - 1] == 0 { hi -= 1 }
+        let first = starts[out] + lo.to_u32()
+        let count = (hi - lo).to_u32()
+        let size = ceil_group(count, group)
+        let pad: u32 = 0
+        if group == 4 && first + size > from {
+            pad = std.num.min<u32>(first, first + size - from)
+            first -= pad
+        }
+        at.push(pairs.len().to_u32())
+        for k in 0..size / 2 {
+            pairs.push((tap(taps, lo, hi, k * 2, pad) & 0xffff) | (tap(taps, lo, hi, k * 2 + 1, pad) << 16))
+        }
+        reach = std.num.max<u32>(reach, first + size)
+        starts[out] = first
+        counts[out] = if group == 4 { size } else { count }
+    }
+    at.push(pairs.len().to_u32())
+
+    let live: Vec<u32> = Vec.filled(to.to_u64(), 0)
+    let least = from
+    for i in 0..to.to_u64() {
+        let out = to.to_u64() - 1 - i
+        least = std.num.min<u32>(least, starts[out])
+        live[out] = least
+    }
+    let span: u32 = 1; let end: u32 = 0
+    for out in 0..to.to_u64() {
+        end = std.num.max<u32>(end, starts[out] + counts[out])
+        span = std.num.max<u32>(span, end - live[out])
+    }
+    Axis { starts, counts, live, pairs, at, shift, span, reach }
+}
+
+@inline
+priv fn ceil_group(count: u32, group: u32) -> u32 { (count + group - 1) / group * group }
+
+@inline
+priv fn tap(taps: [i32], lo: u64, hi: u64, index: u32, pad: u32) -> i32 {
+    if index < pad { return 0 }
+    let i = lo + (index - pad).to_u64()
+    if i < hi { taps[i] } else { 0 }
+}
 
 /// Resamples rows as they arrive, and passes the result on. It keeps only the rows that one
 /// output row needs.
@@ -52,57 +193,40 @@ pub struct Resampler {
     priv from_h: u32
     priv w: u32
     priv h: u32
+    /// The vertical pass comes first.
     priv tall: bool
-    priv across: FilterPlan
-    priv down: FilterPlan
-    priv slots: u64
-    priv mask: u64
-    priv batch: u32
+    priv across: Axis
+    priv down: Axis
+    priv slots: u32
     priv ring: Vec<u8>
-    priv premul: Vec<u8>
+    priv clean: Vec<u8>
     priv line: Vec<u8>
+    priv offs: Vec<u64>
     /// Output rows from `base` up to `y`.
     priv pixels: Vec<u8>
     priv base: u32
-    priv hold: bool
     priv y: u32
     priv taken: u32
     priv translucent: bool
-    priv opaque_rows: u32
 }
 
-/// `opaque` promises that no source pixel is translucent.
-pub fn Resampler.new(from_w: u32, from_h: u32, w: u32, h: u32, filter: Filter, opaque: bool) -> Resampler fails { Error } {
+pub fn Resampler.new(from_w: u32, from_h: u32, w: u32, h: u32, filter: Filter) -> Resampler fails { Error } {
     if w == 0 || h == 0 || from_w == 0 || from_h == 0 || filter == .Nearest { fail Error.Unsupported }
     let _ = pixel_bytes(w, h, DEFAULT_MAX_PIXELS)?
-    // Byte rounding makes pass order observable. Match Pillow 13's rule.
-    let dy = from_h.to_i64() - h.to_i64()
-    let dx = from_w.to_i64() - w.to_i64()
-    let tall = w == from_w || (h != from_h && dy > 0 && dy > dx * 2)
-    let _ = if tall { pixel_bytes(from_w, h, DEFAULT_MAX_PIXELS)? } else { pixel_bytes(w, from_h, DEFAULT_MAX_PIXELS)? }
-    let across = if w == from_w {
-        FilterPlan {
-            windows: [], weights: [], pair_weights: [], pair_offset: [], has_pairs: false,
-            mode: .General, int_lo: 0, int_hi: 0, int_count: 0, int_off: 0,
-            int_sym: false, live_start: [], ring_span: 0, preserves_255: true,
-        }
-    } else {
-        plan_axis(from_w, w, filter, w, if tall { h } else { from_h }, true)?
-    }
-    let down = plan_axis(from_h, h, filter, if tall { from_w } else { w }, h, false)?
-    let batch: u32 = if tall || has_fast_horiz(across) { 1 } else if across.has_pairs { 8 } else { 4 }
-    let (slots, mask) = ring_geom(down.ring_span, from_h, batch - 1)
+    let across = Axis.new(from_w, w, filter, 4)?
+    let down = Axis.new(from_h, h, filter, 2)?
+    // One weight costs about three times as much across as it does down.
+    let taps = (across.pairs.len() / w.to_u64() + 1) * 6; let rows = down.pairs.len() / h.to_u64() * 2 + 2
+    let tall = from_w.to_u64() * h.to_u64() * rows + w.to_u64() * h.to_u64() * taps
+        <= w.to_u64() * from_h.to_u64() * taps + w.to_u64() * h.to_u64() * rows
+    let slots = down.span
     let span = if tall { from_w.to_u64() * 4 } else { w.to_u64() * 4 }
-    // Rounding can give an opaque area an alpha of 254. A translucent pixel further down then
-    // changes the rows above it.
-    let hold = !opaque && !(across.preserves_255 && down.preserves_255)
-    let rows = if hold { h } else { std.num.min<u32>(h, OUTPUT + 2) }
+    if slots.to_u64() * span > PLAN_BYTES * 4 { fail Error.PixelLimit { w, h } }
     Resampler {
-        from_w, from_h, w, h, tall, across, down, slots, mask, batch,
-        ring: Vec.filled(slots * span, 0), premul: [],
-        line: Vec.filled(if tall && w != from_w { span } else { 0 }, 0),
-        pixels: Vec.filled(rows.to_u64() * w.to_u64() * 4, 0), base: 0, hold,
-        y: 0, taken: 0, translucent: false, opaque_rows: 0,
+        from_w, from_h, w, h, tall, across, down, slots, ring: [], clean: [],
+        line: Vec.filled(if tall { span } else { 0 }, 0), offs: [],
+        pixels: Vec.filled(std.num.min<u32>(h, OUTPUT).to_u64() * w.to_u64() * 4, 0), base: 0,
+        y: 0, taken: 0, translucent: false,
     }
 }
 
@@ -111,36 +235,109 @@ pub fn Resampler.push<S: Rows>(mut r: Resampler, rows: [u8], mut sink: S) {
     let stride = r.from_w.to_u64() * 4
     let count = std.num.min<u64>(rows.len() / stride, (r.from_h - r.taken).to_u64()).to_u32()
     let at: u32 = 0
-    while at < count {
-        let rest = count - at
-        let start = if r.y < r.h { r.down.live_start[r.y.to_u64()] } else { r.from_h }
+    if r.tall && count == r.from_h { at = direct(mut r, rows, mut sink) }
+    if r.ring.len() == 0 && r.y < r.h {
+        r.ring = Vec.filled(r.slots.to_u64() * (if r.tall { stride } else { r.w.to_u64() * 4 }), 0)
+    }
+    while at < count && r.y < r.h {
+        let start = r.down.live[r.y.to_u64()]
         if r.taken < start {
-            let skip = std.num.min<u32>(rest, start - r.taken)
-            if !r.translucent && !opaque_fast(rows[at.to_u64() * stride..(at + skip).to_u64() * stride]) { mark(mut r) }
+            let skip = std.num.min<u32>(count - at, start - r.taken)
             r.taken += skip; at += skip
             continue
         }
-        if emit(mut r) { send(mut r, mut sink); continue }
-        let room = if r.mask == 0 { rest } else {
-            let used = r.taken - start
-            if r.slots.to_u32() > used { r.slots.to_u32() - used } else { 1 }
+        keep(mut r, rows[at.to_u64() * stride..(at + 1).to_u64() * stride])
+        r.taken += 1; at += 1
+        while r.y < r.h && r.taken >= last(r.down, r.y) {
+            place(mut r)
+            emit(mut r)
+            send(mut r, mut sink)
         }
-        let most = std.num.min<u32>(r.batch, std.num.min<u32>(rest, room))
-        let n: u32 = if most == 8 { 8 } else if most >= 4 { 4 } else { most }
-        let band = rows[at.to_u64() * stride..(at + n).to_u64() * stride]
-        if r.tall { keep(mut r, band) } else { shrink(mut r, band, n) }
-        r.taken += n; at += n
     }
-    while emit(mut r) { send(mut r, mut sink) }
+    r.taken += count - at
 }
 
 /// Call this after the last row.
-pub fn Resampler.finish<S: Rows>(move r: Resampler, mut sink: S) fails { Error } {
+pub fn Resampler.finish(move r: Resampler) fails { Error } {
     if r.y != r.h || r.taken != r.from_h { fail Error.Malformed }
-    if !r.hold { return }
-    let all = r.pixels.view_of_mut()
-    if r.translucent { unpremultiply(mut all[0..r.opaque_rows.to_u64() * r.w.to_u64() * 4]) }
-    Rows.push(mut sink, r.pixels.view_of())
+}
+
+/// Reads the source in place. Stops at the first translucent row, and returns how many rows to skip.
+priv fn direct<S: Rows>(mut r: Resampler, rows: [u8], mut sink: S) -> u32 {
+    let stride = r.from_w.to_u64() * 4
+    let seen: u32 = 0
+    while r.y < r.h {
+        let y = r.y.to_u64()
+        let end = last(r.down, r.y)
+        seen = std.num.max<u32>(seen, r.down.live[y])
+        while seen < end {
+            if !opaque_fast(rows[seen.to_u64() * stride..(seen + 1).to_u64() * stride]) { break }
+            seen += 1
+        }
+        if seen < end { break }
+        r.offs.clear()
+        for k in 0..r.down.counts[y] { r.offs.push((r.down.starts[y] + k).to_u64() * stride) }
+        across_down(mut r, rows)
+        send(mut r, mut sink)
+    }
+    r.taken = if r.y < r.h { r.down.live[r.y.to_u64()] } else { r.from_h }
+    r.taken
+}
+
+@inline
+priv fn last(axis: view Axis, y: u32) -> u32 { axis.starts[y.to_u64()] + axis.counts[y.to_u64()] }
+
+priv fn keep(mut r: Resampler, row: [u8]) {
+    if !r.translucent && !opaque_fast(row) { r.translucent = true }
+    let span = r.ring.len() / r.slots.to_u64()
+    let at = (r.taken % r.slots).to_u64() * span
+    let slot = r.ring.slice_mut(at, at + span)
+    if r.tall {
+        if r.translucent { premul_row(row, mut slot) } else { let _ = std.slice.copy_bytes(mut slot, row) }
+        return
+    }
+    if !r.translucent { shrink_row(row, r.across, mut slot); return }
+    if r.clean.len() == 0 { r.clean = Vec.filled(row.len(), 0) }
+    let clean = r.clean.view_of_mut()
+    premul_row(row, mut clean)
+    shrink_row(r.clean, r.across, mut slot)
+}
+
+/// Finds the source rows of the next output row in the ring.
+priv fn place(mut r: Resampler) {
+    let y = r.y.to_u64()
+    let span = r.ring.len() / r.slots.to_u64()
+    r.offs.clear()
+    for k in 0..r.down.counts[y] { r.offs.push(((r.down.starts[y] + k) % r.slots).to_u64() * span) }
+}
+
+priv fn emit(mut r: Resampler) {
+    let ring = std.mem.replace<Vec<u8>>(mut r.ring, [])
+    across_down(mut r, ring)
+    r.ring = move ring
+}
+
+/// Writes the next output row from the rows at `offs` in `source`.
+priv fn across_down(mut r: Resampler, source: [u8]) {
+    let y = r.y.to_u64()
+    let pitch = r.w.to_u64() * 4
+    let at = (r.y - r.base).to_u64() * pitch
+    let out = r.pixels.slice_mut(at, at + pitch)
+    let pairs = r.down.pairs[r.down.at[y].to_u64()..r.down.at[y + 1].to_u64()]
+    let single = r.offs.len() == 1
+    if !single && r.offs.len() % 2 == 1 { r.offs.push(r.offs[r.offs.len() - 1]) }
+    if !r.tall || r.w == r.from_w {
+        if single { let _ = std.slice.copy_bytes(mut out, source[r.offs[0]..r.offs[0] + pitch]) }
+        else { blend_rows(source, r.offs, pairs, r.down.shift, mut out) }
+    } else if single {
+        shrink_row(source[r.offs[0]..r.offs[0] + r.line.len()], r.across, mut out)
+    } else {
+        let line = r.line.view_of_mut()
+        blend_rows(source, r.offs, pairs, r.down.shift, mut line)
+        shrink_row(r.line, r.across, mut out)
+    }
+    if r.translucent { unpremultiply(mut out) }
+    r.y += 1
 }
 
 /// How many output rows go to the sink at one time.
@@ -148,112 +345,110 @@ priv const OUTPUT: u32 = 16
 
 priv fn send<S: Rows>(mut r: Resampler, mut sink: S) {
     let ready = r.y - r.base
-    if r.hold || (ready < OUTPUT && r.y < r.h) { return }
-    let row = r.w.to_u64() * 4
-    let n = if r.y < r.h { OUTPUT } else { ready }
-    Rows.push(mut sink, r.pixels[0..n.to_u64() * row])
-    r.base += n
-    let pixels = r.pixels.view_of_mut()
-    for i in 0..(ready - n).to_u64() { copy_row_nonoverlap(mut pixels, (OUTPUT.to_u64() + i) * row, i * row, row) }
+    if ready < OUTPUT && r.y < r.h { return }
+    Rows.push(mut sink, r.pixels[0..ready.to_u64() * r.w.to_u64() * 4])
+    r.base = r.y
 }
 
-priv fn mark(mut r: Resampler) {
-    r.translucent = true
-    r.opaque_rows = r.y
+@inline(always)
+priv fn weights16(weights: i32) -> simd<i16, 8> {
+    let buf = [0u8; 16]
+    std.simd.i32x4.splat(weights).store(mut buf, 0)
+    std.simd.i16x8.load(buf, 0)
 }
 
-priv fn keep(mut r: Resampler, row: [u8]) {
-    let stride = r.from_w.to_u64() * 4
-    if !r.translucent && !opaque_fast(row) { mark(mut r) }
-    let at = ring_off(r.taken, stride, r.mask)
-    let slot = r.ring.slice_mut(at, at + stride)
-    if r.translucent { premul_row(row, mut slot) } else { let _ = std.slice.copy_bytes(mut slot, row) }
+@inline(always)
+priv fn words16(bytes: simd<u8, 16>) -> simd<i16, 8> {
+    let buf = [0u8; 16]
+    bytes.store(mut buf, 0)
+    std.simd.i16x8.load(buf, 0)
 }
 
-priv fn shrink(mut r: Resampler, band: [u8], n: u32) {
-    let stride = r.from_w.to_u64() * 4; let pitch = r.w.to_u64() * 4
-    if r.batch == 1 {
-        let at = ring_off(r.taken, pitch, r.mask)
-        if !r.translucent {
-            let slot = r.ring.slice_mut(at, at + pitch)
-            if horiz_row_fast(band, r.across, mut slot, true) { return }
-            mark(mut r)
+/// Adds up whole rows of `source`, two at a time.
+@overflow(wrap)
+priv fn blend_rows(source: [u8], offs: [u64], pairs: [i32], shift: i32, mut out: [u8]) {
+    let n = out.len()
+    let half = std.simd.i32x4.splat(1i32 << (shift - 1)); let by = std.simd.i32x4.splat(shift)
+    if n < 16 {
+        for x in 0..n {
+            let sum = 1i32 << (shift - 1)
+            for k in 0..pairs.len() {
+                sum += source[offs[k * 2] + x].to_i32() * ((pairs[k] << 16) >> 16) + source[offs[k * 2 + 1] + x].to_i32() * (pairs[k] >> 16)
+            }
+            out[x] = clamp_byte(sum >> shift)
         }
-        if r.premul.len() == 0 { r.premul = Vec.filled(stride, 0) }
-        let clean = r.premul.slice_mut(0, stride)
-        premul_row(band, mut clean)
-        let slot = r.ring.slice_mut(at, at + pitch)
-        let _ = horiz_row_fast(r.premul.view_of(), r.across, mut slot, false)
         return
     }
-    if !r.translucent {
-        let ring = r.ring.slice_mut(0, r.slots * pitch)
-        shrink_rows(band, stride, r.across, n, r.taken, pitch, r.mask, mut ring)
-        if opaque_fast(band) { return }
-        mark(mut r)
-    }
-    if r.premul.len() == 0 { r.premul = Vec.filled(r.batch.to_u64() * stride, 0) }
-    let clean = r.premul.slice_mut(0, n.to_u64() * stride)
-    premul_row(band, mut clean)
-    let ring = r.ring.slice_mut(0, r.slots * pitch)
-    shrink_rows(r.premul[0..n.to_u64() * stride], stride, r.across, n, r.taken, pitch, r.mask, mut ring)
-}
-
-priv fn shrink_rows(band: [u8], stride: u64, plan: view FilterPlan, n: u32, first: u32, pitch: u64, mask: u64, mut ring: [u8]) {
-    let windows = plan.windows.view_of(); let weights = plan.weights.view_of()
-    let pairs = plan.pair_weights.view_of(); let offsets = plan.pair_offset.view_of()
-    let at = [0u64; 8]
-    for i in 0..n { at[i.to_u64()] = ring_off(first + i, pitch, mask) }
-    if n == 8 {
-        horiz_8rows_pairs(band, 0, stride, stride, windows, weights, pairs, offsets, mut ring, at)
-        return
-    }
-    if n == 4 {
-        horiz_4rows_general(
-            band[0..stride], band[stride..stride * 2], band[stride * 2..stride * 3], band[stride * 3..stride * 4],
-            windows, weights, pairs, offsets, plan.has_pairs, mut ring, at[0], at[1], at[2], at[3],
-        )
-        return
-    }
-    for i in 0..n.to_u64() {
-        horiz_row_general(band[i * stride..(i + 1) * stride], windows, weights, pairs, offsets, plan.has_pairs, mut ring[at[i]..at[i] + pitch])
-    }
-}
-
-/// Writes the next output row if its source rows are here.
-priv fn emit(mut r: Resampler) -> bool {
-    if r.y >= r.h { return false }
-    let y = r.y
-    let pair = (!r.tall || r.w == r.from_w) && can_vert_up2_pair(r.down, y)
-    let end = win_end(r.down.windows[y.to_u64()])
-    if pair { end = std.num.max<u32>(end, win_end(r.down.windows[(y + 1).to_u64()])) }
-    if r.taken < end { return false }
-    let pitch = r.w.to_u64() * 4
-    let span = if r.tall { r.from_w.to_u64() * 4 } else { pitch }
-    let at = (y - r.base).to_u64() * pitch
-    if pair {
-        let all = r.pixels.view_of_mut()
-        vert_up2_pair_dispatch(r.ring.view_of(), span, r.mask, r.down, y, mut all, at, at + pitch)
-        if r.translucent {
-            let both = r.pixels.slice_mut(at, at + pitch * 2)
-            unpremultiply(mut both)
+    let x: u64 = 0
+    loop {
+        let a = half; let b = half; let c = half; let d = half
+        for k in 0..pairs.len() {
+            let w = weights16(pairs[k])
+            let p = std.simd.u8x16.load(source, offs[k * 2] + x).to_array()
+            let q = std.simd.u8x16.load(source, offs[k * 2 + 1] + x).to_array()
+            let lo = std.simd.i16x16.widen_u8(std.simd.u8x16.from_array([
+                p[0], q[0], p[1], q[1], p[2], q[2], p[3], q[3], p[4], q[4], p[5], q[5], p[6], q[6], p[7], q[7],
+            ])).to_array()
+            let hi = std.simd.i16x16.widen_u8(std.simd.u8x16.from_array([
+                p[8], q[8], p[9], q[9], p[10], q[10], p[11], q[11], p[12], q[12], p[13], q[13], p[14], q[14], p[15], q[15],
+            ])).to_array()
+            a = a + std.simd.i16x8.madd(low8(lo), w)
+            b = b + std.simd.i16x8.madd(high8(lo), w)
+            c = c + std.simd.i16x8.madd(low8(hi), w)
+            d = d + std.simd.i16x8.madd(high8(hi), w)
         }
-        r.y += 2
-        return true
+        narrow16(a, b, c, d, by).store(mut out, x)
+        if x + 16 >= n { break }
+        x = std.num.min<u64>(x + 16, n - 16)
     }
-    let out = r.pixels.slice_mut(at, at + pitch)
-    r.y += 1
-    if !r.tall || r.w == r.from_w {
-        vert_row_dispatch(r.ring.view_of(), span, r.mask, r.down, y, mut out, r.translucent)
-        return true
+}
+
+@inline(always)
+priv fn low8(v: [i16; 16]) -> simd<i16, 8> { std.simd.i16x8.from_array([v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]]) }
+
+@inline(always)
+priv fn high8(v: [i16; 16]) -> simd<i16, 8> { std.simd.i16x8.from_array([v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]]) }
+
+@inline(always)
+priv fn narrow16(a: simd<i32, 4>, b: simd<i32, 4>, c: simd<i32, 4>, d: simd<i32, 4>, shift: simd<i32, 4>) -> simd<u8, 16> {
+    let buf = [0u8; 16]
+    let e = clip4(a >> shift) | (clip4(b >> shift) << std.simd.i32x4.splat(8))
+        | (clip4(c >> shift) << std.simd.i32x4.splat(16)) | (clip4(d >> shift) << std.simd.i32x4.splat(24))
+    e.store(mut buf, 0)
+    std.simd.u8x16.swizzle(std.simd.u8x16.load(buf, 0), std.simd.u8x16.from_array([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]))
+}
+
+@inline
+priv fn clamp_byte(value: i32) -> u8 { std.num.min<i32>(std.num.max<i32>(value, 0), 255).to_u8() }
+
+/// Resamples one row, four source pixels at a time.
+@overflow(wrap)
+priv fn shrink_row(source: [u8], axis: view Axis, mut out: [u8]) {
+    if source.len() < axis.reach.to_u64() * 4 {
+        let padded: Vec<u8> = Vec.filled(axis.reach.to_u64() * 4, 0)
+        let start = padded.slice_mut(0, source.len())
+        let _ = std.slice.copy_bytes(mut start, source)
+        shrink_row(padded, axis, mut out)
+        return
     }
-    let line = r.line.slice_mut(0, span)
-    vert_row_dispatch(r.ring.view_of(), span, r.mask, r.down, y, mut line, false)
-    if has_fast_horiz(r.across) {
-        let _ = horiz_row_fast(r.line.view_of(), r.across, mut out, false)
-    } else {
-        horiz_row_general(r.line.view_of(), r.across.windows.view_of(), r.across.weights.view_of(), r.across.pair_weights.view_of(), r.across.pair_offset.view_of(), r.across.has_pairs, mut out)
+    let starts = axis.starts.view_of(); let pairs = axis.pairs.view_of(); let ends = axis.at.view_of()
+    let half = std.simd.i32x4.splat(1i32 << (axis.shift - 1)); let by = std.simd.i32x4.splat(axis.shift)
+    let near = std.simd.u8x16.from_array([0, 16, 4, 16, 1, 16, 5, 16, 2, 16, 6, 16, 3, 16, 7, 16])
+    let far = std.simd.u8x16.from_array([8, 16, 12, 16, 9, 16, 13, 16, 10, 16, 14, 16, 11, 16, 15, 16])
+    let gather = std.simd.u8x16.from_array([0, 4, 8, 12, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16])
+    for x in 0..starts.len() {
+        let at = starts[x].to_u64() * 4
+        let k = ends[x].to_u64(); let end = ends[x + 1].to_u64()
+        let sum = half
+        while k + 1 < end {
+            let v = std.simd.u8x16.load(source, at)
+            sum = sum + std.simd.i16x8.madd(words16(std.simd.u8x16.swizzle(v, near)), weights16(pairs[k]))
+                + std.simd.i16x8.madd(words16(std.simd.u8x16.swizzle(v, far)), weights16(pairs[k + 1]))
+            at += 16; k += 2
+        }
+        let buf = [0u8; 16]
+        clip4(sum >> by).store(mut buf, 0)
+        std.simd.u8x16.swizzle(std.simd.u8x16.load(buf, 0), gather).store(mut buf, 0)
+        std.bytes.store_u32_le_slice(mut out, x * 4, std.bytes.load_u32_le(buf, 0))
     }
-    if r.translucent { unpremultiply(mut out) }
-    true
 }

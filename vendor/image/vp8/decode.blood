@@ -737,7 +737,7 @@ priv fn vp8_decode_frame_body<S: Rows>(
     blend: bool,
     live: bool,
     mut sink: S,
-) fails { Error } {
+) needs { Drain } fails { Error } {
     let image_rs = (mode_flags & 1) != 0
     let stream_fancy = (mode_flags & 2) != 0
     dec.y_stride = dec.mbw * 16

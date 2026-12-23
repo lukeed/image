@@ -2,14 +2,8 @@ namespace shared
 
 const WEBP_SIDE: u32 = 16383
 
-/// Quality 101 is lossless.
-pub fn webp(src: [u8], w: u32, h: u32, quality: u32) -> Vec<u8> fails { image.Error } {
+pub fn lossless(src: [u8], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
     if w == 0 || h == 0 || src.len() != w.to_u64() * h.to_u64() * 4 { fail .Malformed }
-    if quality <= 100 {
-        let e = Webp.new(w, h, quality)?
-        e.push(src)
-        return e.finish()?
-    }
     if w > WEBP_SIDE || h > WEBP_SIDE { fail .Unsupported }
     let body = vp8l.encode(src, w, h)
     let out: Vec<u8> = Vec.with_capacity_u8(body.len() + 32)

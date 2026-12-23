@@ -1,7 +1,11 @@
 namespace shared
 
 pub extern service Host {
+    /// Starts one output of this size, and drops any other output. `emit` fills it.
+    fn start(bytes: u64) = "start"
     fn emit(data: [u8]) = "emit"
+    /// Fills the buffer with the next pixels of the input.
+    fn pull(mut into: [u8]) = "pull"
 }
 
 /// Accepts any size. A header has no pixels to limit.
@@ -32,13 +36,39 @@ pub fn describe(src: [u8], result: Result<image.Header, image.Error>) -> i32 nee
     }
 }
 
-/// Passes the head of `src` to `emit`, then its pixels.
-pub fn show(src: [u8], result: Result<image.Header, image.Error>, move pixels: Vec<u8>, orient: bool) -> i32 needs { Host } {
+pub layer Live: image.Drain needs { Host } {
+    fn start(bytes: u64) { Host.start(bytes) }
+    fn write(rows: [u8]) { Host.emit(rows) }
+}
+
+/// Passes the rows of an upright picture to `emit` while the decoder runs.
+pub struct Screen {
+    pub turn: u8
+    live: bool
+}
+
+pub fn Screen.new(src: [u8], orient: bool) -> Screen { Screen { turn: if orient { tilt(src) } else { 1 }, live: false } }
+
+impl image.Rows for Screen {
+    fn open(mut s: Screen, _w: u32, _h: u32) -> bool {
+        s.live = s.turn == 1
+        s.live
+    }
+    fn push(mut _s: Screen, _rows: [u8]) {}
+    fn drop(mut s: Screen) { s.live = false }
+    fn away(_s: Screen) -> bool { true }
+}
+
+/// Passes the pixels to `emit` unless `screen` did that, then the head.
+pub fn show(result: Result<image.Header, image.Error>, move pixels: Vec<u8>, screen: view Screen) -> i32 needs { Host } {
     match result {
         .Ok(head) => {
-            let turn = if orient { orientation(src, head.format) } else { 1 }
-            Host.emit(write(head, turn))
-            if turn == 1 { Host.emit(pixels) } else { Host.emit(upright(pixels, head.w.to_u64(), head.h.to_u64(), turn)) }
+            if !screen.live {
+                if screen.turn != 1 { pixels = upright(pixels, head.w.to_u64(), head.h.to_u64(), screen.turn) }
+                Host.start(pixels.len())
+                Host.emit(pixels)
+            }
+            Host.emit(write(head, screen.turn))
             0
         }
         .Err(e) => fault(e)

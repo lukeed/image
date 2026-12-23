@@ -8,12 +8,13 @@ pub fn inspect(src: [u8]) -> i32 needs { shared.Host } {
 @export("decode")
 pub fn decode(src: [u8], pixels: u32, scale: u32, orient: bool) -> i32 needs { shared.Host } {
     let out: Vec<u8> = []
+    let screen = shared.Screen.new(src, orient)
     let caps = shared.caps(pixels)
-    let result = try image.jpeg_append(src, caps, image.JpegOptions { scale }, mut out)
-    shared.show(src, result, move out, orient)
+    let result = provide { shared.Live } { try image.jpeg_rows(src, caps, image.JpegOptions { scale }, mut out, mut screen) }
+    shared.show(result, move out, screen)
 }
 
 @export("jpeg")
-pub fn jpeg(src: [u8], w: u32, h: u32, quality: u32, chroma: u32) -> i32 needs { shared.Host } {
-    shared.send(try shared.jpeg(src, w, h, quality, chroma))
+pub fn jpeg(w: u32, h: u32, quality: u32, chroma: u32) -> i32 needs { shared.Host } {
+    shared.send(try shared.jpeg(w, h, quality, chroma))
 }

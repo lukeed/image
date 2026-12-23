@@ -1,11 +1,5 @@
 namespace shared
 
-pub fn load(src: [u8], w: u32, h: u32) -> image.Image { image.Image { w, h, pixels: src.to_vec() } }
-
-pub fn resize(source: view image.Image, w: u32, h: u32, filter: u32) -> image.Image fails { image.Error } {
-    image.resample(source, w, h, kind(filter)?)?
-}
-
 pub fn kind(filter: u32) -> image.Filter fails { image.Error } {
     match filter {
         0 => .Lanczos
@@ -17,21 +11,72 @@ pub fn kind(filter: u32) -> image.Filter fails { image.Error } {
     }
 }
 
-pub fn resize_bytes(src: [u8], w: u32, h: u32, width: u32, height: u32, filter: u32) -> Vec<u8> fails { image.Error } {
-    let out = resize(load(src, w, h), width, height, filter)?
-    move out.pixels
+/// How many rows to pull at one time.
+const BAND: u32 = 16
+
+/// Pulls the input pixels in bands, so that they are never in memory all at once.
+struct Tap {
+    row: u64
+    rest: u32
+    rows: Vec<u8>
 }
 
-pub fn jpeg(src: [u8], w: u32, h: u32, quality: u32, chroma: u32) -> Vec<u8> fails { image.Error } {
+fn Tap.new(w: u32, h: u32) -> Tap { Tap { row: w.to_u64() * 4, rest: h, rows: [] } }
+
+fn Tap.next(mut t: Tap) -> bool needs { Host } {
+    if t.rest == 0 { return false }
+    let count = std.num.min<u32>(t.rest, BAND)
+    if t.rows.len() != count.to_u64() * t.row { t.rows = Vec.filled(count.to_u64() * t.row, 0) }
+    let into = t.rows.view_of_mut()
+    Host.pull(mut into)
+    t.rest -= count
+    true
+}
+
+/// All the input pixels.
+pub fn pull(w: u32, h: u32) -> Vec<u8> needs { Host } {
+    let out: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0)
+    let into = out.view_of_mut()
+    Host.pull(mut into)
+    out
+}
+
+pub fn resize(w: u32, h: u32, width: u32, height: u32, filter: u32) -> i32 needs { Host } {
+    let bytes = width.to_u64() * height.to_u64() * 4
+    let kind = try { kind(filter)? } catch { e => { return fault(e) } }
+    if kind == .Nearest || (w == width && h == height) {
+        return send(try image.resample_bytes(pull(w, h), w, h, width, height, kind))
+    }
+    let work = try { image.Resampler.new(w, h, width, height, kind)? } catch { e => { return fault(e) } }
+    Host.start(bytes)
+    let tap = Tap.new(w, h)
+    let done = image.Keep { pixels: [] }
+    while tap.next() {
+        work.push(tap.rows, mut done)
+        if done.pixels.len() > 0 { Host.emit(done.pixels); done.pixels.clear() }
+    }
+    0
+}
+
+pub fn jpeg(w: u32, h: u32, quality: u32, chroma: u32) -> Vec<u8> needs { Host } fails { image.Error } {
     let e = image.jpeg.Encoder.new(w, h, quality, chroma == 420)?
-    if src.len() != w.to_u64() * h.to_u64() * 4 { fail .Malformed }
-    e.push(src)
+    let tap = Tap.new(w, h)
+    while tap.next() { e.push(tap.rows) }
     e.finish()?
 }
 
-pub fn png(src: [u8], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+pub fn png(w: u32, h: u32) -> Vec<u8> needs { Host } fails { image.Error } {
     let e = image.png.Encoder.new(w, h)?
-    if src.len() != w.to_u64() * h.to_u64() * 4 { fail .Malformed }
-    e.push(src)
+    let tap = Tap.new(w, h)
+    while tap.next() { e.push(tap.rows) }
+    e.finish()?
+}
+
+/// Quality 101 is lossless.
+pub fn webp(w: u32, h: u32, quality: u32) -> Vec<u8> needs { Host } fails { image.Error } {
+    if quality > 100 { return lossless(pull(w, h), w, h)? }
+    let e = Webp.new(w, h, quality)?
+    let tap = Tap.new(w, h)
+    while tap.next() { e.push(tap.rows) }
     e.finish()?
 }

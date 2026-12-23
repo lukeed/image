@@ -8,11 +8,12 @@ pub fn inspect(src: [u8]) -> i32 needs { shared.Host } {
 @export("decode")
 pub fn decode(src: [u8], pixels: u32, scale: u32, orient: bool) -> i32 needs { shared.Host } {
     let out: Vec<u8> = []
-    let result = try read(src, shared.caps(pixels), scale, mut out, mut Pipe.new(.None))
-    shared.show(src, result, move out, orient)
+    let pipe = Pipe.new(.None, shared.Screen.new(src, orient))
+    let result = provide { shared.Live } { try read(src, shared.caps(pixels), scale, mut out, mut pipe) }
+    shared.show(result, move out, pipe.screen)
 }
 
-fn read(src: [u8], caps: image.Caps, scale: u32, mut out: Vec<u8>, mut sink: Pipe) -> image.Header fails { image.Error } {
+fn read(src: [u8], caps: image.Caps, scale: u32, mut out: Vec<u8>, mut sink: Pipe) -> image.Header needs { image.Drain } fails { image.Error } {
     if src.len() > 1 && src[0] == 0xff && src[1] == 0xd8 {
         return image.jpeg_rows(src, caps, image.JpegOptions { scale }, mut out, mut sink)?
     }
@@ -26,32 +27,32 @@ fn read(src: [u8], caps: image.Caps, scale: u32, mut out: Vec<u8>, mut sink: Pip
 }
 
 @export("resize")
-pub fn resize(src: [u8], w: u32, h: u32, width: u32, height: u32, filter: u32) -> i32 needs { shared.Host } {
-    shared.send(try shared.resize_bytes(src, w, h, width, height, filter))
+pub fn resize(w: u32, h: u32, width: u32, height: u32, filter: u32) -> i32 needs { shared.Host } {
+    shared.resize(w, h, width, height, filter)
 }
 
 @export("jpeg")
-pub fn jpeg(src: [u8], w: u32, h: u32, quality: u32, chroma: u32) -> i32 needs { shared.Host } {
-    shared.send(try shared.jpeg(src, w, h, quality, chroma))
+pub fn jpeg(w: u32, h: u32, quality: u32, chroma: u32) -> i32 needs { shared.Host } {
+    shared.send(try shared.jpeg(w, h, quality, chroma))
 }
 
 @export("png")
-pub fn png(src: [u8], w: u32, h: u32) -> i32 needs { shared.Host } {
-    shared.send(try shared.png(src, w, h))
+pub fn png(w: u32, h: u32) -> i32 needs { shared.Host } {
+    shared.send(try shared.png(w, h))
 }
 
 @export("webp")
-pub fn webp(src: [u8], w: u32, h: u32, quality: u32) -> i32 needs { shared.Host } {
-    shared.send(try shared.webp(src, w, h, quality))
+pub fn webp(w: u32, h: u32, quality: u32) -> i32 needs { shared.Host } {
+    shared.send(try shared.webp(w, h, quality))
 }
 
 /// Decodes, resizes and encodes. A width or height of 0 follows the other one.
 @export("convert")
 pub fn convert(src: [u8], pixels: u32, orient: bool, width: u32, height: u32, filter: u32, format: u32, quality: u32, chroma: u32) -> i32 needs { shared.Host } {
-    shared.send(try transform(src, shared.caps(pixels), orient, width, height, filter, format, quality, chroma))
+    shared.send(provide { shared.Live } { try transform(src, shared.caps(pixels), orient, width, height, filter, format, quality, chroma) })
 }
 
-fn transform(src: [u8], caps: image.Caps, orient: bool, width: u32, height: u32, filter: u32, format: u32, quality: u32, chroma: u32) -> Vec<u8> fails { image.Error } {
+fn transform(src: [u8], caps: image.Caps, orient: bool, width: u32, height: u32, filter: u32, format: u32, quality: u32, chroma: u32) -> Vec<u8> needs { image.Drain } fails { image.Error } {
     let head = image.inspect(src, caps)?
     let turn = if orient { shared.orientation(src, head.format) } else { 1 }
     let (across, down) = if turn >= 5 { (height, width) } else { (width, height) }
@@ -65,7 +66,7 @@ fn transform(src: [u8], caps: image.Caps, orient: bool, width: u32, height: u32,
         }
     }
     let out: Vec<u8> = []
-    let pipe = Pipe.new(.Some(Job { w, h, filter, opaque: !head.has_alpha, turn, format, quality, chroma }))
+    let pipe = Pipe.new(.Some(Job { w, h, filter, turn, format, quality, chroma }), shared.Screen.new([], false))
     let real = read(src, caps, scale, mut out, mut pipe)?
     pipe.finish(real.w, real.h, move out)?
 }

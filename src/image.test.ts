@@ -566,6 +566,16 @@ for (let [format, write] of Object.entries(EXIF))
     }
   });
 
+test("convert a turned picture", () => {
+  let bytes = EXIF.jpeg(picture(48, 35), tiff(6, true));
+  let pixels = image.decode(bytes);
+  expect(image.convert(bytes, { to: "webp" })).toEqual(image.webp(pixels));
+  expect(image.convert(bytes, { to: "webp", lossless: true })).toEqual(
+    image.webp(pixels, { lossless: true }),
+  );
+  expect(image.convert(bytes, { to: "jpeg" })).toEqual(image.jpeg(pixels));
+});
+
 test("a damaged orientation is ignored", () => {
   let source = picture(48, 35);
   for (let exif of [
