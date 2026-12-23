@@ -42,11 +42,11 @@ let output = jpeg.encode(pixels, { quality: 80 });
 
 | Import                 | Has                           |   Gzip |
 | ---------------------- | ----------------------------- | -----: |
-| `@lukeed/image`        | everything                    | 400 kB |
+| `@lukeed/image`        | everything                    | 377 kB |
 | `@lukeed/image/jpeg`   | `inspect`, `decode`, `encode` |  66 kB |
-| `@lukeed/image/png`    | `inspect`, `decode`, `encode` | 152 kB |
-| `@lukeed/image/webp`   | `inspect`, `decode`, `encode` | 129 kB |
-| `@lukeed/image/resize` | `resize`                      |  39 kB |
+| `@lukeed/image/png`    | `inspect`, `decode`, `encode` | 156 kB |
+| `@lukeed/image/webp`   | `inspect`, `decode`, `encode` | 131 kB |
+| `@lukeed/image/resize` | `resize`                      |  16 kB |
 
 Each one has its own copy of the shared code. If you need three or more, the full build is about the same size.
 

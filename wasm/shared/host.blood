@@ -44,14 +44,18 @@ pub layer Live: image.Drain needs { Host } {
 /// Passes the rows of an upright picture to `emit` while the decoder runs.
 pub struct Screen {
     pub turn: u8
+    png: bool
     live: bool
 }
 
-pub fn Screen.new(src: [u8], orient: bool) -> Screen { Screen { turn: if orient { tilt(src) } else { 1 }, live: false } }
+/// The PNG decoder is slower with rows, so a smaller picture is whole in memory first.
+const PNG_WHOLE: u64 = 50_331_648
+
+pub fn Screen.new(src: [u8], orient: bool) -> Screen { Screen { turn: if orient { tilt(src) } else { 1 }, png: src.len() > 0 && src[0] == 0x89, live: false } }
 
 impl image.Rows for Screen {
-    fn open(mut s: Screen, _w: u32, _h: u32) -> bool {
-        s.live = s.turn == 1
+    fn open(mut s: Screen, w: u32, h: u32) -> bool {
+        s.live = s.turn == 1 && !(s.png && w.to_u64() * h.to_u64() * 4 < PNG_WHOLE)
         s.live
     }
     fn push(mut _s: Screen, _rows: [u8]) {}
