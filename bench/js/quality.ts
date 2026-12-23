@@ -19,7 +19,7 @@ export type Quality = {
 };
 
 export const TARGETS = [0.9, 0.95, 0.98];
-const LEVELS = [30, 40, 50, 60, 70, 80, 85, 90, 95, 98];
+const LEVELS = [20, 30, 40, 50, 60, 70, 80, 85, 90, 95, 98];
 
 export async function measure(
   codecs: Record<string, Codec>,
