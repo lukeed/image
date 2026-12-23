@@ -24,7 +24,7 @@ export type Kind = "jpeg" | "png" | "webp";
 type Later<T> = T | Promise<T>;
 
 /** `width` and `height` are left out when the size stays the same. */
-export type Job = { to: Kind; width?: number; height?: number };
+export type Job = { to: "jpeg" | "webp"; width?: number; height?: number };
 
 export const QUALITY = 80;
 
@@ -33,8 +33,9 @@ export type Codec = {
   resize?: (pixels: Pixels, width: number, height: number) => Later<Pixels>;
   jpeg?: (pixels: Pixels, quality: number) => Later<Uint8Array>;
   png?: (pixels: Pixels) => Later<Uint8Array>;
-  /** Lossless. */
-  webp?: (pixels: Pixels) => Later<Uint8Array>;
+  webp?: (pixels: Pixels, quality: number) => Later<Uint8Array>;
+  /** Lossless WebP. */
+  lossless?: (pixels: Pixels) => Later<Uint8Array>;
   /** File to file. Leave out to run decode, resize and encode in turn. */
   convert?: (data: Data, job: Job) => Later<Uint8Array>;
 };
@@ -76,18 +77,9 @@ export async function create(modules: Modules): Promise<Record<string, Codec>> {
         image.resize(pixels, { width, height }),
       jpeg: (pixels, quality) => image.jpeg(pixels, { quality }),
       png: (pixels) => image.png(pixels),
-      webp: (pixels) => image.webp(pixels),
-      convert(data, { to, width, height }) {
-        let info = image.inspect(data);
-        let fits = (scale: number) =>
-          !!width && info.width * scale >= width * 2;
-        let scale = ([0.125, 0.25, 0.5] as const).find(fits);
-        let pixels = image.decode(data, { scale });
-        if (width) pixels = image.resize(pixels, { width, height });
-        return to === "jpeg"
-          ? image.jpeg(pixels, { quality: QUALITY })
-          : image[to](pixels);
-      },
+      webp: (pixels, quality) => image.webp(pixels, { quality }),
+      lossless: (pixels) => image.webp(pixels, { lossless: true }),
+      convert: (data, job) => image.convert(data, { ...job, quality: QUALITY }),
     },
     "@jsquash/*": {
       decode: {
@@ -106,7 +98,9 @@ export async function create(modules: Modules): Promise<Record<string, Codec>> {
       jpeg: async (pixels, quality) =>
         new Uint8Array(await jpegEncode(frame(pixels), { quality })),
       png: async (pixels) => new Uint8Array(await pngEncode(frame(pixels))),
-      webp: async (pixels) =>
+      webp: async (pixels, quality) =>
+        new Uint8Array(await webpEncode(frame(pixels), { quality })),
+      lossless: async (pixels) =>
         new Uint8Array(
           await webpEncode(frame(pixels), {
             lossless: 1,
@@ -135,15 +129,10 @@ export async function create(modules: Modules): Promise<Record<string, Codec>> {
       jpeg: (pixels, quality) =>
         using(load(pixels), (source) => source.get_bytes_jpeg(quality)),
       png: (pixels) => using(load(pixels), (source) => source.get_bytes()),
-      webp: (pixels) =>
+      lossless: (pixels) =>
         using(load(pixels), (source) => source.get_bytes_webp()),
-      convert: (data, { to, width, height }) => {
-        let write = (image: PhotonImage) =>
-          to === "jpeg"
-            ? image.get_bytes_jpeg(QUALITY)
-            : to === "png"
-              ? image.get_bytes()
-              : image.get_bytes_webp();
+      convert: (data, { width, height }) => {
+        let write = (image: PhotonImage) => image.get_bytes_jpeg(QUALITY);
         return using(PhotonImage.new_from_byteslice(data), (source) =>
           width && height
             ? using(photonResize(source, width, height, 5), write)

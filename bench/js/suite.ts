@@ -31,13 +31,15 @@ const DECODE: [string, Kind, string][] = [
   ["decode webp lossless", "webp", "kodak-*.lossless.webp"],
 ];
 
-const ENCODE: [string, Kind, string][] = [
+const ENCODE: [string, Kind | "lossless", string][] = [
   ["encode jpeg 16 MP", "jpeg", "baseline.raw"],
   ["encode jpeg", "jpeg", "kodak-*.raw"],
   ["encode png", "png", "kodak-*.raw"],
   ["encode png screenshot", "png", "screen.raw"],
-  ["encode webp lossless", "webp", "kodak-*.raw"],
-  ["encode webp lossless screenshot", "webp", "screen.raw"],
+  ["encode webp", "webp", "kodak-*.raw"],
+  ["encode webp 16 MP", "webp", "baseline.raw"],
+  ["encode webp lossless", "lossless", "kodak-*.raw"],
+  ["encode webp lossless screenshot", "lossless", "screen.raw"],
 ];
 
 const RESIZE = [
@@ -53,7 +55,7 @@ const CONVERT: [string, Kind, string, Job][] = [
     { to: "jpeg", ...size },
   ]),
   ["convert png to jpeg", "png", "kodak-*.png", { to: "jpeg" }],
-  ["convert png to webp lossless", "png", "kodak-*.png", { to: "webp" }],
+  ["convert png to webp", "png", "kodak-*.png", { to: "webp" }],
 ];
 
 export async function plan({ modules, read, extra }: Input): Promise<Task[]> {
@@ -109,7 +111,7 @@ export async function plan({ modules, read, extra }: Input): Promise<Task[]> {
         });
     }
     for (let [task, from, pattern, job] of CONVERT) {
-      let call = convert ?? chain(codec, from, job);
+      let call = codec[job.to] && (convert ?? chain(codec, from, job));
       if (call)
         tasks.push({
           library,

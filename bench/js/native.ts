@@ -42,7 +42,8 @@ export const native: Record<string, Codec> = {
       }),
     jpeg: (pixels, quality) => open(pixels).jpeg({ quality }).toBuffer(),
     png: (pixels) => open(pixels).png().toBuffer(),
-    webp: (pixels) => open(pixels).webp({ lossless: true }).toBuffer(),
+    webp: (pixels, quality) => open(pixels).webp({ quality }).toBuffer(),
+    lossless: (pixels) => open(pixels).webp({ lossless: true }).toBuffer(),
     convert(data, { to, width, height }) {
       let image = sharp(data);
       if (width)
@@ -50,9 +51,7 @@ export const native: Record<string, Codec> = {
           fit: "fill",
           kernel: "lanczos3",
         });
-      return image
-        .toFormat(to, to === "webp" ? { lossless: true } : { quality: QUALITY })
-        .toBuffer();
+      return image.toFormat(to, { quality: QUALITY }).toBuffer();
     },
   },
 };
@@ -63,13 +62,7 @@ export function bun(): Record<string, Codec> {
   let encode = (data: Data, { to, width, height }: Job) => {
     let image = new Bun.Image(data);
     if (width) image.resize(width, height, { filter: "lanczos3" });
-    return image[to](
-      to === "webp"
-        ? { lossless: true }
-        : to === "jpeg"
-          ? { quality: QUALITY }
-          : undefined,
-    ).bytes();
+    return image[to]({ quality: QUALITY }).bytes();
   };
   let open = (pixels: Pixels) => {
     let file = files.get(pixels);
@@ -80,8 +73,11 @@ export function bun(): Record<string, Codec> {
     "Bun.Image (native)": {
       jpeg: (pixels, quality) =>
         new Bun.Image(open(pixels)).jpeg({ quality }).bytes(),
-      png: (pixels) => encode(open(pixels), { to: "png" }),
-      webp: (pixels) => encode(open(pixels), { to: "webp" }),
+      png: (pixels) => new Bun.Image(open(pixels)).png().bytes(),
+      webp: (pixels, quality) =>
+        new Bun.Image(open(pixels)).webp({ quality }).bytes(),
+      lossless: (pixels) =>
+        new Bun.Image(open(pixels)).webp({ lossless: true }).bytes(),
       convert: encode,
     },
   };

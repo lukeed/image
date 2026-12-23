@@ -54,7 +54,8 @@ let canvas: Codec = {
     ),
   jpeg: (pixels, quality) => encode(pixels, "image/jpeg", quality / 100),
   png: (pixels) => encode(pixels, "image/png"),
-  webp: (pixels) => encode(pixels, "image/webp", 1),
+  webp: (pixels, quality) => encode(pixels, "image/webp", quality / 100),
+  lossless: (pixels) => encode(pixels, "image/webp", 1),
   async convert(data, { to, width, height }) {
     let bitmap = await createImageBitmap(new Blob([data]), {
       resizeWidth: width,
@@ -66,7 +67,7 @@ let canvas: Codec = {
     bitmap.close();
     let blob = await target.canvas.convertToBlob({
       type: `image/${to}`,
-      quality: to === "jpeg" ? QUALITY / 100 : 1,
+      quality: QUALITY / 100,
     });
     return new Uint8Array(await blob.arrayBuffer());
   },

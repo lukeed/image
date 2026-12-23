@@ -23,6 +23,8 @@ const SETS: Record<string, string[]> = {
     "encode jpeg 16 MP",
     "encode png",
     "encode png screenshot",
+    "encode webp",
+    "encode webp 16 MP",
     "encode webp lossless",
     "encode webp lossless screenshot",
   ],
@@ -31,7 +33,7 @@ const SETS: Record<string, string[]> = {
     "convert jpeg 16 MP to jpeg 1600",
     "convert jpeg 16 MP to jpeg 320",
     "convert png to jpeg",
-    "convert png to webp lossless",
+    "convert png to webp",
   ],
 };
 
@@ -88,23 +90,21 @@ lines.push(
       runs.Node.filter((row) => /^(pngjs|sharp)/.test(row.library)),
       runs.Bun.filter((row) => row.library.startsWith("Bun.Image")),
     ),
-    SETS.Encode.filter((task) => !task.includes("jpeg")),
+    SETS.Encode.filter((task) => /png|lossless/.test(task)),
     (row) => `${(row.bytes / 1000).toFixed(0)} kB`,
   ),
   "",
-  "## JPEG size at the same quality",
+  "## Lossy size at the same quality",
   "",
   "All six Kodak photos together, at the same mean SSIM.",
   "",
-  ...table(
-    ["Library", ...TARGETS.map((target) => `SSIM ${target}`)],
-    quality.jpeg.map(({ library, bytes }) => [
-      library,
-      ...bytes.map((value) =>
-        value ? `${(value / 1000).toFixed(0)} kB` : "—",
-      ),
-    ]),
-  ),
+  "### JPEG",
+  "",
+  ...curves(quality.jpeg),
+  "",
+  "### WebP",
+  "",
+  ...curves(quality.webp),
   "",
   "## Resize accuracy",
   "",
@@ -161,22 +161,36 @@ function grid<T extends { library: string; task: string }>(
   );
 }
 
+function curves(rows: Result["quality"]["jpeg"]): string[] {
+  return table(
+    ["Library", ...TARGETS.map((target) => `SSIM ${target}`)],
+    rows.map(({ library, bytes }) => [
+      library,
+      ...bytes.map((value) =>
+        value ? `${(value / 1000).toFixed(0)} kB` : "—",
+      ),
+    ]),
+  );
+}
+
 function table(head: string[], rows: string[][]): string[] {
   return [
     `| ${head.join(" | ")} |`,
     `| --- |${" ---: |".repeat(head.length - 1)}`,
     ...rows.map((cells) => {
-      let bold = cells[0] === NAME;
+      let bold = cells[0].startsWith(NAME);
       return `| ${cells.map((cell) => (bold ? `**${cell}**` : cell)).join(" | ")} |`;
     }),
   ];
 }
 
 async function sizes(): Promise<string[]> {
-  let size = async (...names: (keyof typeof WASM)[]) => {
+  let size = (...names: (keyof typeof WASM)[]) =>
+    measure(names.map((name) => join(ROOT, `out/js/${name}.wasm`)));
+  let measure = async (files: string[]) => {
     let [raw, zipped] = [0, 0];
-    for (let name of names) {
-      let data = await Bun.file(join(ROOT, `out/js/${name}.wasm`)).bytes();
+    for (let file of files) {
+      let data = await Bun.file(file).bytes();
       raw += data.length;
       zipped += gzipSync(data, { level: 9 }).length;
     }
@@ -186,6 +200,12 @@ async function sizes(): Promise<string[]> {
     ["Library", "Raw", "Gzip"],
     [
       [NAME, ...(await size("image"))],
+      ...(await Promise.all(
+        ["jpeg", "png", "webp", "resize"].map(async (name) => [
+          `${NAME}/${name}`,
+          ...(await measure([join(ROOT, `../dist/${name}.wasm`)])),
+        ]),
+      )),
       [
         "@jsquash/* (all)",
         ...(await size(

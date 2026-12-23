@@ -6,9 +6,12 @@ import { COUNT } from "./suite";
 import type { Pixels } from "../../dist/index.js";
 import type { Codec, Data } from "./codecs";
 
+type Curve = { library: string; bytes: (number | undefined)[] };
+
 export type Quality = {
-  /** Kilobytes for the same SSIM, over all the photos. */
-  jpeg: { library: string; bytes: (number | undefined)[] }[];
+  /** Bytes for the same SSIM, over all the photos. */
+  jpeg: Curve[];
+  webp: Curve[];
   /** PSNR in dB against an exact Lanczos3 in 64-bit floats. */
   resize: { library: string; opaque: number; alpha: number }[];
   /** The lowest PSNR in dB against sharp, for each kind of file. */
@@ -29,27 +32,28 @@ export async function measure(
   let photos = await Promise.all(
     names.map(async (name) => sharp.decode!.png!(await read(`${name}.png`))),
   );
-  let output: Quality = { jpeg: [], resize: [], decode: [] };
+  let output: Quality = { jpeg: [], webp: [], resize: [], decode: [] };
 
-  for (let [library, codec] of Object.entries(codecs)) {
-    let { jpeg } = codec;
-    if (!jpeg) continue;
-    let points: { ssim: number; bytes: number }[] = [];
-    for (let level of LEVELS) {
-      let ssims = 0;
-      let bytes = 0;
-      for (let photo of photos) {
-        let data = new Uint8Array(await jpeg(photo, level));
-        bytes += data.length;
-        ssims += ssim(photo, await sharp.decode!.jpeg!(data));
+  for (let kind of ["jpeg", "webp"] as const)
+    for (let [library, codec] of Object.entries(codecs)) {
+      let encode = codec[kind];
+      if (!encode) continue;
+      let points: { ssim: number; bytes: number }[] = [];
+      for (let level of LEVELS) {
+        let ssims = 0;
+        let bytes = 0;
+        for (let photo of photos) {
+          let data = new Uint8Array(await encode(photo, level));
+          bytes += data.length;
+          ssims += ssim(photo, await sharp.decode![kind]!(data));
+        }
+        points.push({ ssim: ssims / photos.length, bytes });
       }
-      points.push({ ssim: ssims / photos.length, bytes });
+      output[kind].push({
+        library,
+        bytes: TARGETS.map((target) => at(points, target)),
+      });
     }
-    output.jpeg.push({
-      library,
-      bytes: TARGETS.map((target) => at(points, target)),
-    });
-  }
 
   let opaque = photos[2];
   let alpha = fade(opaque);
