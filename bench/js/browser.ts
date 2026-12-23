@@ -4,6 +4,11 @@ import { run } from "./suite";
 import type { Pixels } from "../../dist/index.js";
 import type { Codec, Data, Modules } from "./codecs";
 
+// jpeg-js needs Node's `Buffer` to encode.
+Object.assign(globalThis, {
+  Buffer: { from: (data: number[]) => new Uint8Array(data) },
+});
+
 let modules = Object.fromEntries(
   await Promise.all(
     Object.keys(WASM).map(async (name) => [

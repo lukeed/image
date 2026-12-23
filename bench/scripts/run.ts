@@ -44,13 +44,13 @@ for (let round = 1; round <= ROUNDS; round++) {
     for (let [n, row] of rows.entries()) if (row.ms < best[n].ms) best[n] = row;
     let seconds = ((performance.now() - start) / 1000).toFixed(1);
     console.log(`${name} ${round}/${ROUNDS}: ${seconds}s`);
+    output.load[1] = loadavg()[0];
+    await Bun.write(
+      join(ROOT, "out/results.json"),
+      JSON.stringify(output, null, 2),
+    );
   }
 }
-output.load.push(loadavg()[0]);
-await Bun.write(
-  join(ROOT, "out/results.json"),
-  JSON.stringify(output, null, 2),
-);
 
 async function browser(): Promise<Row[]> {
   using server = Bun.serve({
