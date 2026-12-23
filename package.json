@@ -1,0 +1,19 @@
+{
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "src",
+    "bench"
+  ],
+  "scripts": {
+    "bench": "bun run --cwd bench",
+    "build": "bun scripts/build.ts",
+    "format": "tidy up",
+    "test": "bun run build && bun test src",
+    "typecheck": "tsc -p tsconfig.test.json"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "typescript": "7.1.2"
+  }
+}

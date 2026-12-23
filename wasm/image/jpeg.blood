@@ -1,0 +1,21 @@
+namespace pixels
+
+
+@export("jpeg")
+pub fn jpeg(src: [u8], w: u32, h: u32, quality: u32, chroma: u32) -> i32 needs { Host } {
+    let result = try encode_jpeg(src, w, h, quality, chroma)
+    match result {
+        .Ok(out) => {
+            Host.emit(out)
+            0
+        }
+        .Err(.Malformed) => -1
+        .Err(.Unsupported) => -2
+        .Err(.PixelLimit { w: _, h: _ }) => -3
+    }
+}
+
+fn encode_jpeg(src: [u8], w: u32, h: u32, quality: u32, chroma: u32) -> Vec<u8> fails { image.Error } {
+    let source = image.Image { w, h, pixels: src.to_vec() }
+    if chroma == 420 { image.jpeg_encode_420(source, quality)? } else { image.jpeg_encode(source, quality)? }
+}

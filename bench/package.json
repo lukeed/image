@@ -1,0 +1,28 @@
+{
+  "name": "bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "all": "bun run data && bun run build && bun run start && bun run report",
+    "build": "bun scripts/build.ts",
+    "data": "bun scripts/data.ts",
+    "report": "bun scripts/report.ts",
+    "start": "bun scripts/run.ts"
+  },
+  "dependencies": {
+    "@jsquash/jpeg": "1.6.0",
+    "@jsquash/png": "3.1.1",
+    "@jsquash/resize": "2.1.1",
+    "@jsquash/webp": "1.5.0",
+    "@cf-wasm/photon": "0.4.2",
+    "fast-png": "8.0.0",
+    "jpeg-js": "0.4.4",
+    "pica": "10.0.3",
+    "pngjs": "7.0.0",
+    "sharp": "0.35.6",
+    "upng-js": "2.1.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

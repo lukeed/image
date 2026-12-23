@@ -1,0 +1,9 @@
+Package {
+    name: "pixels"
+    version: "0.0.0"
+    deps: [Dep { name: "image", source: .Path { path: "../../vendor/image" } }]
+    ffi: Ffi {
+        symbols: ["decode", "inspect", "resize", "jpeg", "png", "webp", "emit"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

@@ -1,0 +1,21 @@
+namespace pixels
+
+
+@export("png")
+pub fn png(src: [u8], w: u32, h: u32) -> i32 needs { Host } {
+    let result = try encode_png(src, w, h)
+    match result {
+        .Ok(out) => {
+            Host.emit(out)
+            0
+        }
+        .Err(.Malformed) => -1
+        .Err(.Unsupported) => -2
+        .Err(.PixelLimit { w: _, h: _ }) => -3
+    }
+}
+
+fn encode_png(src: [u8], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    let source = image.Image { w, h, pixels: src.to_vec() }
+    image.png_encode(source)?
+}

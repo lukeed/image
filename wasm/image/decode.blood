@@ -1,0 +1,76 @@
+namespace pixels
+
+extern service Host {
+    fn emit(data: [u8]) = "emit"
+}
+
+/// Passes a 12-byte head to `emit`, then the RGBA pixels of `src`. The head has the width, height, format,
+/// source channels and an alpha flag. Returns 0, or a negative fault.
+@export("decode")
+pub fn decode(src: [u8], pixels: u32, scale: u32) -> i32 needs { Host } {
+    let out: Vec<u8> = []
+    let result = try read(src, pixels, scale, mut out)
+    match result {
+        .Ok(head) => {
+            Host.emit(head)
+            Host.emit(out)
+            0
+        }
+        .Err(e) => fault(e)
+    }
+}
+
+@export("inspect")
+pub fn inspect(src: [u8]) -> i32 needs { Host } {
+    let result = try image.inspect(src, image.Caps { max_pixels: std.u32.MAX.to_u64() })
+    match result {
+        .Ok(head) => {
+            Host.emit(write(head, head.w, head.h))
+            0
+        }
+        .Err(e) => fault(e)
+    }
+}
+
+fn read(src: [u8], pixels: u32, scale: u32, mut out: Vec<u8>) -> Vec<u8> fails { image.Error } {
+    let caps = image.Caps { max_pixels: pixels.to_u64() }
+    let head = image.inspect(src, caps)?
+    if scale != 8 && head.format == .Jpeg {
+        let shot = image.jpeg_decode_with(src, caps, image.JpegOptions { scale })?
+        let shape = write(head, shot.w, shot.h)
+        out = move shot.pixels
+        return shape
+    }
+    out.reserve(head.w.to_u64() * head.h.to_u64() * 4)
+    let _ = image.decode_into(src, caps, mut out)?
+    write(head, head.w, head.h)
+}
+
+fn write(head: image.Header, w: u32, h: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for word in [w, h] {
+        for n in 0..4 { out.push(((word >> (n.to_u32() * 8)) & 255).to_u8()) }
+    }
+    let format: u8 = match head.format {
+        .Png => 0
+        .Jpeg => 1
+        .Gif => 2
+        .Webp => 3
+        .Bmp => 4
+        .Qoi => 5
+        .Ppm => 6
+    }
+    out.push(format)
+    out.push(head.channels)
+    out.push(if head.has_alpha { 1 } else { 0 })
+    out.push(0)
+    out
+}
+
+fn fault(e: image.Error) -> i32 {
+    match e {
+        .Malformed => -1
+        .Unsupported => -2
+        .PixelLimit { w: _, h: _ } => -3
+    }
+}

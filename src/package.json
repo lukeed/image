@@ -1,0 +1,29 @@
+{
+  "name": "@lukeed/image",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Decode, resize and encode images in WebAssembly, for browsers and edge runtimes.",
+  "type": "module",
+  "sideEffects": false,
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json",
+    "./image.wasm": {
+      "types": "./wasm.d.ts",
+      "default": "./image.wasm"
+    }
+  },
+  "imports": {
+    "#image": {
+      "workerd": "./image.source.js",
+      "bun": "./image.file.js",
+      "deno": "./image.node.js",
+      "node": "./image.node.js",
+      "default": "./image.fetch.js"
+    }
+  }
+}
