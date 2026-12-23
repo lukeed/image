@@ -1,0 +1,72 @@
+namespace vp8
+
+/// The boolean entropy coder of RFC 6386, section 7.
+struct Bits {
+    bytes: Vec<u8>,
+    range: u32,
+    value: u32,
+    count: i32,
+    run: u32,
+}
+
+fn Bits.new() -> Bits { Bits { bytes: [], range: 254, value: 0, count: -8, run: 0 } }
+
+/// Writes `bit`, where `prob / 256` is the chance of a zero.
+@inline
+@overflow(wrap)
+fn Bits.put(mut b: Bits, bit: bool, prob: u32) {
+    let split = (b.range * prob) >> 8
+    if bit {
+        b.value += split + 1
+        b.range -= split + 1
+    } else {
+        b.range = split
+    }
+    if b.range < 127 {
+        let shift = (b.range + 1).leading_zeros() - 24
+        b.range = ((b.range + 1) << shift) - 1
+        b.value <<= shift
+        b.count += shift.to_i32()
+        if b.count > 0 { b.flush() }
+    }
+}
+
+@overflow(wrap)
+fn Bits.flush(mut b: Bits) {
+    let shift = (8 + b.count).to_u32()
+    let bits = b.value >> shift
+    b.value -= bits << shift
+    b.count -= 8
+    if bits & 255 == 255 {
+        b.run += 1
+        return
+    }
+    let carry = bits & 256 != 0
+    let size = b.bytes.len()
+    if carry && size > 0 { b.bytes[size - 1] += 1 }
+    for _ in 0..b.run { b.bytes.push(if carry { 0 } else { 255 }) }
+    b.run = 0
+    b.bytes.push((bits & 255).to_u8())
+}
+
+/// Writes the low `size` bits of `value`, high bit first.
+@overflow(wrap)
+fn Bits.uint(mut b: Bits, value: u32, size: u32) {
+    for n in 0..size { b.put((value >> (size - 1 - n)) & 1 != 0, 128) }
+}
+
+/// Writes a flag, then the magnitude and sign when `value` is not zero.
+@overflow(wrap)
+fn Bits.optional(mut b: Bits, value: i32, size: u32) {
+    b.put(value != 0, 128)
+    if value == 0 { return }
+    b.uint((if value < 0 { -value } else { value }).to_u32(), size)
+    b.put(value < 0, 128)
+}
+
+@overflow(wrap)
+fn Bits.finish(mut b: Bits) {
+    b.uint(0, (9 - b.count).to_u32())
+    b.count = 0
+    b.flush()
+}

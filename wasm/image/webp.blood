@@ -1,21 +1,77 @@
 namespace pixels
 
-
+/// Encodes RGBA pixels as WebP and passes the file to `emit`. Quality 101 is lossless.
 @export("webp")
-pub fn webp(src: [u8], w: u32, h: u32) -> i32 needs { Host } {
-    let result = try encode_webp(src, w, h)
+pub fn webp(src: [u8], w: u32, h: u32, quality: u32) -> i32 needs { Host } {
+    let result = try encode_webp(src, w, h, quality)
     match result {
         .Ok(out) => {
             Host.emit(out)
             0
         }
-        .Err(.Malformed) => -1
-        .Err(.Unsupported) => -2
-        .Err(.PixelLimit { w: _, h: _ }) => -3
+        .Err(e) => fault(e)
     }
 }
 
-fn encode_webp(src: [u8], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
-    let source = image.Image { w, h, pixels: src.to_vec() }
-    image.webp_encode(source)?
+const WEBP_SIDE: u32 = 16383
+
+fn encode_webp(src: [u8], w: u32, h: u32, quality: u32) -> Vec<u8> fails { image.Error } {
+    if quality > 100 { return image.webp_encode(image.Image { w, h, pixels: src.to_vec() })? }
+    if w == 0 || h == 0 || src.len() != w.to_u64() * h.to_u64() * 4 { fail .Malformed }
+    if w > WEBP_SIDE || h > WEBP_SIDE { fail .Unsupported }
+    let opaque = is_opaque(src)
+    let frame = match vp8.encode(src, w, h, quality, opaque) {
+        .Some(frame) => frame
+        .None => fail .Unsupported
+    }
+    let alpha: Vec<u8> = []
+    if !opaque { alpha = alpha_plane(src, w, h)? }
+    let out: Vec<u8> = Vec.with_capacity_u8(frame.len() + alpha.len() + 64)
+    push32(mut out, 0x46464952)
+    push32(mut out, 0)
+    push32(mut out, 0x50424557)
+    if !opaque {
+        push32(mut out, 0x58385056)
+        push32(mut out, 10)
+        push32(mut out, 16)
+        for side in [w - 1, h - 1] { for n in 0..3u32 { out.push(((side >> (n * 8)) & 255).to_u8()) } }
+        chunk(mut out, 0x48504c41, alpha)
+    }
+    chunk(mut out, 0x20385056, frame)
+    let size = out.len() - 8
+    for n in 0..4u64 { out[4 + n] = ((size >> (n * 8).to_u32()) & 255).to_u8() }
+    out
 }
+
+fn is_opaque(src: [u8]) -> bool {
+    let at: u64 = 3
+    while at < src.len() {
+        if src[at] != 255 { return false }
+        at += 4
+    }
+    true
+}
+
+/// Compresses the alpha channel as the green channel of a lossless image, without its file header.
+fn alpha_plane(src: [u8], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(src.len())
+    let at: u64 = 3
+    while at < src.len() {
+        for byte in [src[at], src[at], src[at], 255] { pixels.push(byte) }
+        at += 4
+    }
+    let file = image.webp_encode(image.Image { w, h, pixels: move pixels })?
+    let size = std.bytes.load_u32_le(file, 16).to_u64()
+    let out: Vec<u8> = [1]
+    out.push_bytes(file[25..20 + size])
+    out
+}
+
+fn chunk(mut out: Vec<u8>, name: u32, body: [u8]) {
+    push32(mut out, name)
+    push32(mut out, body.len().to_u32())
+    out.push_bytes(body)
+    if body.len() % 2 == 1 { out.push(0) }
+}
+
+fn push32(mut out: Vec<u8>, value: u32) { for n in 0..4u32 { out.push(((value >> (n * 8)) & 255).to_u8()) } }

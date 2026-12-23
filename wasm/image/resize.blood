@@ -1,7 +1,7 @@
 namespace pixels
 
 
-/// Resizes RGBA pixels and passes the result to `emit`. Filter 0 is the precise Lanczos3.
+/// Resizes RGBA pixels and passes the result to `emit`.
 @export("resize")
 pub fn resize(src: [u8], w: u32, h: u32, width: u32, height: u32, filter: u32) -> i32 needs { Host } {
     let result = try scale(src, w, h, width, height, filter)
@@ -19,12 +19,11 @@ pub fn resize(src: [u8], w: u32, h: u32, width: u32, height: u32, filter: u32) -
 fn scale(src: [u8], w: u32, h: u32, width: u32, height: u32, filter: u32) -> image.Image fails { image.Error } {
     let source = image.Image { w, h, pixels: src.to_vec() }
     match filter {
-        0 => image.resize_with_cap(source, width, height, image.MAX_RASTER_PIXELS)?
         1 => image.resample(source, width, height, .Nearest)?
         2 => image.resample(source, width, height, .Box)?
         3 => image.resample(source, width, height, .Bilinear)?
         4 => image.resample(source, width, height, .Bicubic)?
-        5 => image.resample(source, width, height, .Lanczos)?
+        0 => image.resample(source, width, height, .Lanczos)?
         _ => fail .Unsupported
     }
 }

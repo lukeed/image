@@ -1,0 +1,115 @@
+namespace vp8
+
+/// The 4:2:0 planes of an image, padded to whole macroblocks.
+struct Planes {
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+    cols: u64,
+    rows: u64,
+}
+
+/// Converts RGBA to video-range BT.601. Color under a fully transparent pixel is lost.
+@overflow(wrap)
+fn Planes.new(src: [u8], w: u64, h: u64, opaque: bool) -> Planes {
+    let cols = (w + 15) / 16
+    let rows = (h + 15) / 16
+    let stride = cols * 16
+    let half = cols * 8
+    let y: Vec<u8> = Vec.zeroed_u8(stride * rows * 16)
+    let u: Vec<u8> = Vec.zeroed_u8(half * rows * 8)
+    let v: Vec<u8> = Vec.zeroed_u8(half * rows * 8)
+    for row in 0..h {
+        let from = row * w * 4
+        let to = row * stride
+        let last: u8 = 128
+        for x in 0..w {
+            let at = from + x * 4
+            if opaque || src[at + 3] != 0 {
+                last = ((16839 * src[at].to_u32() + 33059 * src[at + 1].to_u32() + 6420 * src[at + 2].to_u32() + 1081344) >> 16).to_u8()
+            }
+            y[to + x] = last
+        }
+        for x in w..stride { y[to + x] = last }
+    }
+    for row in h..rows * 16 {
+        for x in 0..stride { y[row * stride + x] = y[(h - 1) * stride + x] }
+    }
+    let high = (h + 1) / 2
+    let wide = (w + 1) / 2
+    for row in 0..high {
+        let above = row * 2 * w * 4
+        let below = std.num.min(row * 2 + 1, h - 1) * w * 4
+        let to = row * half
+        let cb: u8 = 128
+        let cr: u8 = 128
+        for x in 0..wide {
+            let a = x * 8
+            let b = std.num.min(x * 2 + 1, w - 1) * 4
+            let r: i32 = 0
+            let g: i32 = 0
+            let c: i32 = 0
+            let found = true
+            if opaque {
+                r = (src[above + a].to_u32() + src[above + b].to_u32() + src[below + a].to_u32() + src[below + b].to_u32()).to_i32()
+                g = (src[above + a + 1].to_u32() + src[above + b + 1].to_u32() + src[below + a + 1].to_u32() + src[below + b + 1].to_u32()).to_i32()
+                c = (src[above + a + 2].to_u32() + src[above + b + 2].to_u32() + src[below + a + 2].to_u32() + src[below + b + 2].to_u32()).to_i32()
+            } else {
+                let red: u32 = 0
+                let green: u32 = 0
+                let blue: u32 = 0
+                let total: u32 = 0
+                for at in [above + a, above + b, below + a, below + b] {
+                    let alpha = src[at + 3].to_u32()
+                    red += src[at].to_u32() * alpha
+                    green += src[at + 1].to_u32() * alpha
+                    blue += src[at + 2].to_u32() * alpha
+                    total += alpha
+                }
+                found = total > 0
+                if found {
+                    r = (red * 4 / total).to_i32()
+                    g = (green * 4 / total).to_i32()
+                    c = (blue * 4 / total).to_i32()
+                }
+            }
+            if found {
+                cb = clip((28800 * c - 9719 * r - 19081 * g + 33685504) >> 18)
+                cr = clip((28800 * r - 24116 * g - 4684 * c + 33685504) >> 18)
+            }
+            u[to + x] = cb
+            v[to + x] = cr
+        }
+        for x in wide..half {
+            u[to + x] = cb
+            v[to + x] = cr
+        }
+    }
+    for row in high..rows * 8 {
+        for x in 0..half {
+            u[row * half + x] = u[(high - 1) * half + x]
+            v[row * half + x] = v[(high - 1) * half + x]
+        }
+    }
+    Planes { y: move y, u: move u, v: move v, cols, rows }
+}
+
+/// Copies one macroblock into a work area.
+@overflow(wrap)
+fn Planes.load(p: view Planes, mx: u64, my: u64, mut out: [u8; 832]) {
+    let stride = p.cols * 16
+    let from = my * 16 * stride + mx * 16
+    for y in 0..16u64 {
+        for x in 0..4u64 {
+            std.bytes.store_u32_le_slice(mut out, LUMA + y * STRIDE + x * 4, std.bytes.load_u32_le(p.y, from + y * stride + x * 4))
+        }
+    }
+    let half = p.cols * 8
+    let base = my * 8 * half + mx * 8
+    for y in 0..8u64 {
+        for x in 0..2u64 {
+            std.bytes.store_u32_le_slice(mut out, CB + y * STRIDE + x * 4, std.bytes.load_u32_le(p.u, base + y * half + x * 4))
+            std.bytes.store_u32_le_slice(mut out, CR + y * STRIDE + x * 4, std.bytes.load_u32_le(p.v, base + y * half + x * 4))
+        }
+    }
+}

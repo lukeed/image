@@ -1,0 +1,181 @@
+namespace vp8
+
+/// The quantizers of one segment, with the Lagrange weights of each decision.
+struct Segment {
+    q: u32,
+    filter: u32,
+    y1: Matrix,
+    y2: Matrix,
+    uv: Matrix,
+    small: i64,
+    large: i64,
+    chroma: i64,
+    mode: i64,
+}
+
+struct Plan {
+    segments: [Segment; 4],
+    map: Vec<u8>,
+    chroma_dc: i32,
+    chroma_ac: i32,
+}
+
+@inline
+@overflow(wrap)
+fn step(table: [u16; 128], q: i32, high: i32) -> i32 { table[(if q < 0 { 0 } else if q > high { high } else { q }).to_u64()].to_i32() }
+
+@overflow(wrap)
+fn Segment.new(q: i32, beta: i32, chroma_dc: i32, chroma_ac: i32) -> Segment {
+    let ac = step(image.VP8_DEQUANT_AC, q, 127)
+    let y1 = Matrix.new(step(image.VP8_DEQUANT_DC, q, 127), ac, 96, 110, true)
+    let y2 = Matrix.new(step(image.VP8_DEQUANT_DC, q, 127) * 2, std.num.max(ac * 155 / 100, 8), 96, 108, false)
+    let uv = Matrix.new(step(image.VP8_DEQUANT_DC, q + chroma_dc, 117), step(image.VP8_DEQUANT_AC, q + chroma_ac, 127), 110, 115, false)
+    let small = y1.average().to_i64()
+    let large = y2.average().to_i64()
+    let chroma = uv.average().to_i64()
+    let filter = (ac >> 2) * 300 / (256 + beta)
+    Segment {
+        q: q.to_u32(),
+        filter: if filter < 2 { 0 } else { std.num.min(filter, 63).to_u32() },
+        y1, y2, uv,
+        small: std.num.max((3 * small * small) >> 7, 1),
+        large: 3 * large * large,
+        chroma: std.num.max((3 * chroma * chroma) >> 6, 1),
+        mode: std.num.max((small * small) >> 7, 1),
+    }
+}
+
+/// Groups the macroblocks by how well their detail hides error, and gives each group a quantizer.
+@overflow(wrap)
+fn Plan.new(p: view Planes, quality: u32) -> Plan {
+    let total = p.cols * p.rows
+    let map: Vec<u8> = Vec.zeroed_u8(total)
+    let bins = [0u32; 256]
+    let chroma: u64 = 0
+    let source = [0u8; 832]
+    let work = [0u8; 832]
+    let trial = [0u8; 832]
+    for my in 0..p.rows {
+        for mx in 0..p.cols {
+            p.load(mx, my, mut source)
+            p.border(mx, my, mut work)
+            let luma = std.num.max(
+                activity(source, work, mut trial, 0, LUMA, 16, mx, my),
+                activity(source, work, mut trial, 1, LUMA, 16, mx, my),
+            )
+            let color = std.num.max(
+                activity(source, work, mut trial, 0, CB, 8, mx, my),
+                activity(source, work, mut trial, 1, CB, 8, mx, my),
+            )
+            let mixed = 255 - std.num.min((3 * luma + color + 2) >> 2, 255)
+            map[my * p.cols + mx] = mixed.to_u8()
+            bins[mixed] += 1
+            chroma += color.to_u64()
+        }
+    }
+    let (centers, group) = cluster(bins)
+    let mean: i64 = 0
+    for i in 0..256u64 { mean += bins[i].to_i64() * centers[group[i].to_u64()].to_i64() }
+    let mid = ((mean + total.to_i64() / 2) / total.to_i64()).to_i32()
+    let low = centers[0]
+    let high = centers[0]
+    for c in centers {
+        low = std.num.min(low, c)
+        high = std.num.max(high, c)
+    }
+    let spread = std.num.max(high - low, 1)
+    let ratio = quality.to_f64() / 100.0
+    let linear = if ratio < 0.75 { ratio * 2.0 / 3.0 } else { 2.0 * ratio - 1.0 }
+    let base = std.f64.cbrt(linear)
+    let uv = (chroma / total).to_i32()
+    let chroma_ac = std.num.max(std.num.min((uv - 64) * 10 / 70 / 2, 6), -4)
+    let segments = [
+        Segment.new(0, 0, 0, 0), Segment.new(0, 0, 0, 0), Segment.new(0, 0, 0, 0), Segment.new(0, 0, 0, 0),
+    ]
+    for i in 0..4u64 {
+        let alpha = std.num.max(std.num.min(255 * (centers[i] - mid) / spread, 127), -127)
+        let beta = std.num.max(std.num.min(255 * (centers[i] - low) / spread, 255), 0)
+        let power = 1.0 - 0.9 * 0.5 / 128.0 * alpha.to_f64()
+        let q = (127.0 * (1.0 - if base <= 0.0 { 0.0 } else { std.f64.pow(base, power) })).to_i32()
+        segments[i] = Segment.new(std.num.max(std.num.min(q, 127), 0), beta, -2, chroma_ac)
+    }
+    for i in 0..total { map[i] = group[map[i].to_u64()] }
+    Plan { segments, map: move map, chroma_dc: -2, chroma_ac }
+}
+
+/// Four-means clustering of a histogram.
+@overflow(wrap)
+fn cluster(bins: [u32; 256]) -> ([i32; 4], [u8; 256]) {
+    let low: u64 = 0
+    while low < 255 && bins[low] == 0 { low += 1 }
+    let high: u64 = 255
+    while high > low && bins[high] == 0 { high -= 1 }
+    let centers = [0i32; 4]
+    for i in 0..4u64 { centers[i] = (low + (2 * i + 1) * (high - low) / 8).to_i32() }
+    let group = [0u8; 256]
+    for _ in 0..6 {
+        let sum = [0i64; 4]
+        let weight = [0i64; 4]
+        let n: u64 = 0
+        for v in low..high + 1 {
+            let at = v.to_i32()
+            while n < 3 && (at - centers[n + 1]).abs() < (at - centers[n]).abs() { n += 1 }
+            group[v] = n.to_u8()
+            sum[n] += bins[v].to_i64() * v.to_i64()
+            weight[n] += bins[v].to_i64()
+        }
+        let moved: i32 = 0
+        for i in 0..4u64 {
+            if weight[i] == 0 { continue }
+            let next = ((sum[i] + weight[i] / 2) / weight[i]).to_i32()
+            moved += (next - centers[i]).abs()
+            centers[i] = next
+        }
+        if moved < 5 { break }
+    }
+    (centers, group)
+}
+
+/// Larger when the transform of the prediction error spreads over many sizes.
+@overflow(wrap)
+fn activity(source: [u8; 832], work: [u8; 832], mut trial: [u8; 832], mode: u32, base: u64, size: u64, mx: u64, my: u64) -> u32 {
+    let bins = [0u32; 32]
+    let planes: u64 = if size == 8 { 2 } else { 1 }
+    for plane in 0..planes {
+        let at = base + plane * 16
+        predict(work, mode, at, size, my > 0, mx > 0, mut trial)
+        for y in 0..size / 4 {
+            for x in 0..size / 4 {
+                let coeffs = forward(source, trial, at + y * 4 * STRIDE + x * 4)
+                for c in coeffs { bins[(std.num.min((if c < 0 { -c } else { c }) >> 3, 31)).to_u64()] += 1 }
+            }
+        }
+    }
+    let most: u32 = 0
+    let last: u32 = 0
+    for i in 0..32u32 {
+        if bins[i] > 0 {
+            last = i
+            most = std.num.max(most, bins[i])
+        }
+    }
+    if most > 1 { 510 * last / most } else { 0 }
+}
+
+/// Fills the border of `work` from the source itself.
+@overflow(wrap)
+fn Planes.border(p: view Planes, mx: u64, my: u64, mut work: [u8; 832]) {
+    edge(p.y, p.cols * 16, mx, my, 16, LUMA, mut work)
+    edge(p.u, p.cols * 8, mx, my, 8, CB, mut work)
+    edge(p.v, p.cols * 8, mx, my, 8, CR, mut work)
+}
+
+@overflow(wrap)
+fn edge(plane: [u8], stride: u64, mx: u64, my: u64, size: u64, at: u64, mut work: [u8; 832]) {
+    let from = my * size * stride + mx * size
+    for i in 0..size {
+        work[at - STRIDE + i] = if my > 0 { plane[from - stride + i] } else { 127 }
+        work[at + i * STRIDE - 1] = if mx > 0 { plane[from + i * stride - 1] } else { 129 }
+    }
+    work[at - STRIDE - 1] = if my == 0 { 127 } else if mx == 0 { 129 } else { plane[from - stride - 1] }
+}

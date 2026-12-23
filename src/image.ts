@@ -54,8 +54,7 @@ export type DecodeOptions = {
   orient?: boolean;
 };
 
-export type Filter =
-  "lanczos" | "bicubic" | "bilinear" | "box" | "nearest" | "pillow-lanczos";
+export type Filter = "lanczos" | "bicubic" | "bilinear" | "box" | "nearest";
 
 export type ResizeOptions = {
   /** Leave out one side to keep the aspect ratio. */
@@ -74,6 +73,21 @@ export type JpegOptions = {
   quality?: number;
   /** @default "4:2:0" */
   chroma?: "4:2:0" | "4:4:4";
+};
+
+export type WebpOptions = {
+  /**
+   * From 0 to 100. Lossless files ignore it.
+   *
+   * @default 80
+   */
+  quality?: number;
+  /**
+   * Keeps every pixel. Without it, color under fully transparent pixels is lost.
+   *
+   * @default false
+   */
+  lossless?: boolean;
 };
 
 export type Reason = "malformed" | "unsupported" | "limit";
@@ -122,7 +136,13 @@ type Exports = {
     chroma: number,
   ): number;
   png: Encode;
-  webp: Encode;
+  webp(
+    pointer: number,
+    length: number,
+    width: number,
+    height: number,
+    quality: number,
+  ): number;
 };
 
 const FORMATS = ["png", "jpeg", "gif", "webp", "bmp", "qoi", "ppm"] as const;
@@ -133,7 +153,6 @@ const FILTERS = {
   box: 2,
   bilinear: 3,
   bicubic: 4,
-  "pillow-lanczos": 5,
 } as const;
 const MESSAGES = {
   malformed: "The image is damaged",
@@ -208,9 +227,13 @@ export class Image {
     return this.#encode(pixels, (wasm, ...input) => wasm.png(...input))[0];
   }
 
-  /** Writes a lossless WebP. */
-  webp(pixels: Pixels): Bytes {
-    return this.#encode(pixels, (wasm, ...input) => wasm.webp(...input))[0];
+  /** Writes a WebP of up to 16,383 pixels per side. Alpha is always exact. */
+  webp(pixels: Pixels, options: WebpOptions = {}): Bytes {
+    let { quality = 80, lossless = false } = options;
+    check("quality", quality, 0, 100);
+    return this.#encode(pixels, (wasm, ...input) =>
+      wasm.webp(...input, lossless ? 101 : quality),
+    )[0];
   }
 
   #encode(

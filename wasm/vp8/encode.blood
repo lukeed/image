@@ -1,0 +1,459 @@
+namespace vp8
+
+/// How many 4x4 predictions get a full trial.
+const SHORTLIST: u64 = 4
+
+/// The largest first partition that the 19-bit size field allows, in 1/256 of a bit, less a margin.
+const MODE_BUDGET: i64 = 1_000_000_000
+
+/// One way to code a macroblock's luma, or its chroma.
+struct Trial {
+    pixels: [u8; 832],
+    levels: [[i32; 16]; 17],
+    ends: [u32; 17],
+    modes: [u8; 16],
+    rate: i64,
+    header: i64,
+    error: i64,
+}
+
+fn Trial.new() -> Trial {
+    Trial { pixels: [0; 832], levels: [[0; 16]; 17], ends: [0; 17], modes: [0; 16], rate: 0, header: 0, error: 0 }
+}
+
+@inline
+@overflow(wrap)
+fn Trial.score(t: view Trial, weight: i64) -> i64 { (t.rate + t.header) * weight + 256 * t.error }
+
+/// Which neighbors have levels: four luma columns, two for each chroma plane, then the DC block.
+@derive(Copy)
+struct Near {
+    luma: [u32; 4],
+    chroma: [u32; 4],
+    dc: u32,
+    modes: [u8; 4],
+}
+
+const FAR: Near = Near { luma: [0; 4], chroma: [0; 4], dc: 0, modes: [0; 4] }
+
+/// What the first partition says about one macroblock.
+struct Choice {
+    segment: u8,
+    small: bool,
+    skip: bool,
+    mode: u8,
+    chroma: u8,
+    modes: [u8; 16],
+}
+
+struct Frame {
+    choices: Vec<Choice>,
+    tape: Tape,
+    probs: [u8; 1056],
+}
+
+/// Encodes RGBA pixels as a VP8 key frame. `quality` is 0 to 100. Returns nothing if the image
+/// has more macroblocks than the format can describe.
+pub fn encode(src: [u8], w: u32, h: u32, quality: u32, opaque: bool) -> Option<Vec<u8>> {
+    let planes = Planes.new(src, w.to_u64(), h.to_u64(), opaque)
+    let plan = Plan.new(planes, quality)
+    let frame = search(planes, plan)
+    assemble(frame, plan, w, h, planes.cols)
+}
+
+@overflow(wrap)
+fn search(p: view Planes, plan: view Plan) -> Frame {
+    let total = p.cols * p.rows
+    let probs = image.VP8_DEFAULT_TOKEN_PROB
+    let costs = Costs.new()
+    costs.update(probs)
+    let trees = mode_costs(costs)
+    let tape = Tape.new()
+    let choices: Vec<Choice> = Vec.with_capacity(total)
+    let up: Vec<Near> = []
+    for _ in 0..p.cols { up.push(FAR) }
+    let top_y: Vec<u8> = Vec.zeroed_u8(p.cols * 16)
+    let top_u: Vec<u8> = Vec.zeroed_u8(p.cols * 8)
+    let top_v: Vec<u8> = Vec.zeroed_u8(p.cols * 8)
+    let source = [0u8; 832]
+    let work = [0u8; 832]
+    let best = Trial.new()
+    let trial = Trial.new()
+    let color = Trial.new()
+    let spent: i64 = 0
+    let period = std.num.max(total / 8, 96)
+    for my in 0..p.rows {
+        let left = FAR
+        for y in 0..16u64 { work[LUMA + y * STRIDE - 1] = 129 }
+        for y in 0..8u64 {
+            work[CB + y * STRIDE - 1] = 129
+            work[CR + y * STRIDE - 1] = 129
+        }
+        for mx in 0..p.cols {
+            let index = my * p.cols + mx
+            if index > 0 && index % period == 0 {
+                settle(tape, mut probs, false)
+                costs.update(probs)
+            }
+            p.load(mx, my, mut source)
+            borders(top_y, top_u, top_v, mx, my, p.cols, mut work)
+            let above = up[mx]
+            let id = plan.map[index]
+            let s = plan.segments[id.to_u64()]
+
+            let low = std.i64.MAX
+            let chosen: u8 = 0
+            for mode in 0..4u32 {
+                large(source, work, mode, s, costs, above, left, my > 0, mx > 0, mut trial)
+                let score = trial.score(s.large)
+                if score < low {
+                    low = score
+                    chosen = mode.to_u8()
+                    std.mem.swap(mut best, mut trial)
+                }
+            }
+            let allowed = MODE_BUDGET / total.to_i64() * (index + 1).to_i64() - spent
+            let is_small = small(source, mut work, s, costs, trees, above, left, best.score(s.mode), allowed, mut trial)
+            if is_small { std.mem.swap(mut best, mut trial) }
+            spent += best.header
+
+            low = std.i64.MAX
+            let tint: u8 = 0
+            let back = Trial.new()
+            for mode in 0..4u32 {
+                chroma(source, work, mode, s, costs, above, left, my > 0, mx > 0, mut color)
+                let score = color.score(s.chroma)
+                if score < low {
+                    low = score
+                    tint = mode.to_u8()
+                    std.mem.swap(mut back, mut color)
+                }
+            }
+            spent += back.header
+
+            let skip = true
+            for n in 0..17u64 { if best.ends[n] > 0 { skip = false } }
+            for n in 0..8u64 { if back.ends[n] > 0 { skip = false } }
+            let near = above
+            if skip {
+                near.luma = [0; 4]
+                near.chroma = [0; 4]
+                left.luma = [0; 4]
+                left.chroma = [0; 4]
+                if !is_small {
+                    near.dc = 0
+                    left.dc = 0
+                }
+            } else {
+                record(best, back, is_small, costs.slot, mut near, mut left, mut tape)
+            }
+            let modes = if is_small { best.modes } else { [chosen; 16] }
+            for n in 0..4u64 {
+                near.modes[n] = modes[12 + n]
+                left.modes[n] = modes[n * 4 + 3]
+            }
+            up[mx] = near
+            choices.push(Choice { segment: id, small: is_small, skip, mode: chosen, chroma: tint, modes })
+            keep(best.pixels, back.pixels, mx, mut top_y, mut top_u, mut top_v, mut work)
+        }
+    }
+    settle(tape, mut probs, true)
+    Frame { choices: move choices, tape: move tape, probs }
+}
+
+/// Sets the row above. The left column stays from the last macroblock.
+@overflow(wrap)
+fn borders(top_y: [u8], top_u: [u8], top_v: [u8], mx: u64, my: u64, cols: u64, mut work: [u8; 832]) {
+    let up = LUMA - STRIDE
+    if my == 0 {
+        for i in 0..21u64 { work[up - 1 + i] = 127 }
+        for i in 0..9u64 {
+            work[CB - STRIDE - 1 + i] = 127
+            work[CR - STRIDE - 1 + i] = 127
+        }
+    } else {
+        if mx == 0 {
+            work[up - 1] = 129
+            work[CB - STRIDE - 1] = 129
+            work[CR - STRIDE - 1] = 129
+        }
+        for i in 0..16u64 { work[up + i] = top_y[mx * 16 + i] }
+        for i in 0..4u64 { work[up + 16 + i] = if mx + 1 < cols { top_y[mx * 16 + 16 + i] } else { top_y[mx * 16 + 15] } }
+        for i in 0..8u64 {
+            work[CB - STRIDE + i] = top_u[mx * 8 + i]
+            work[CR - STRIDE + i] = top_v[mx * 8 + i]
+        }
+    }
+    let ahead = std.bytes.load_u32_le(work, up + 16)
+    for y in [4u64, 8, 12] { std.bytes.store_u32_le_slice(mut work, up + y * STRIDE + 16, ahead) }
+}
+
+/// Saves the edges that the next macroblocks predict from.
+@overflow(wrap)
+fn keep(luma: [u8; 832], color: [u8; 832], mx: u64, mut top_y: [u8], mut top_u: [u8], mut top_v: [u8], mut work: [u8; 832]) {
+    work[LUMA - STRIDE - 1] = work[LUMA - STRIDE + 15]
+    work[CB - STRIDE - 1] = work[CB - STRIDE + 7]
+    work[CR - STRIDE - 1] = work[CR - STRIDE + 7]
+    for i in 0..16u64 {
+        work[LUMA + i * STRIDE - 1] = luma[LUMA + i * STRIDE + 15]
+        top_y[mx * 16 + i] = luma[LUMA + 15 * STRIDE + i]
+    }
+    for i in 0..8u64 {
+        work[CB + i * STRIDE - 1] = color[CB + i * STRIDE + 7]
+        work[CR + i * STRIDE - 1] = color[CR + i * STRIDE + 7]
+        top_u[mx * 8 + i] = color[CB + 7 * STRIDE + i]
+        top_v[mx * 8 + i] = color[CR + 7 * STRIDE + i]
+    }
+}
+
+const LARGE_COST: [i64; 4] = [663, 919, 872, 919]
+const CHROMA_COST: [i64; 4] = [302, 984, 439, 642]
+const SMALL_COST: i64 = 211
+
+/// Codes luma as one 16x16 prediction.
+@overflow(wrap)
+fn large(source: [u8; 832], work: [u8; 832], mode: u32, s: view Segment, costs: view Costs, up: Near, left: Near, top: bool, side: bool, mut t: Trial) {
+    predict(work, mode, LUMA, 16, top, side, mut t.pixels)
+    let blocks = [[0i32; 16]; 16]
+    let dc = [0i32; 16]
+    for n in 0..16u64 {
+        blocks[n] = forward(source, t.pixels, LUMA + (n >> 2) * 4 * STRIDE + (n & 3) * 4)
+        dc[n] = blocks[n][0]
+        blocks[n][0] = 0
+    }
+    let whole = forward_wht(dc)
+    t.ends[16] = quantize(mut whole, s.y2, mut t.levels[16])
+    let back = inverse_wht(whole)
+    let rate = costs.block(t.levels[16], 1, 0, t.ends[16], up.dc + left.dc)
+    let above = up.luma
+    let beside = left.luma
+    for n in 0..16u64 {
+        let end = quantize(mut blocks[n], s.y1, mut t.levels[n])
+        t.ends[n] = end
+        rate += costs.block(t.levels[n], 0, 1, end, above[n & 3] + beside[n >> 2])
+        let some: u32 = if end > 0 { 1 } else { 0 }
+        above[n & 3] = some
+        beside[n >> 2] = some
+        blocks[n][0] = back[n]
+        inverse(blocks[n], mut t.pixels, LUMA + (n >> 2) * 4 * STRIDE + (n & 3) * 4)
+    }
+    t.rate = rate
+    t.header = LARGE_COST[mode]
+    t.error = error(source, t.pixels, LUMA, 16, 16)
+}
+
+/// Codes luma as sixteen 4x4 predictions. Returns false once it can't beat `limit`.
+@overflow(wrap)
+fn small(source: [u8; 832], mut work: [u8; 832], s: view Segment, costs: view Costs, trees: [u16; 1000], up: Near, left: Near, limit: i64, allowed: i64, mut t: Trial) -> bool {
+    let above = up.luma
+    let beside = left.luma
+    let over = up.modes
+    let side = left.modes
+    t.rate = 0
+    t.header = SMALL_COST
+    t.error = 0
+    t.ends[16] = 0
+    let guess = [0u8; 832]
+    for n in 0..16u64 {
+        let col = n & 3
+        let row = n >> 2
+        let at = LUMA + row * 4 * STRIDE + col * 4
+        let all = predict4(work, at)
+        let tree = (over[col].to_u64() * 10 + side[row].to_u64()) * 10
+        let ranks = rank(source, at, all, trees, tree, s.small)
+        let context = above[col] + beside[row]
+        let low = std.i64.MAX
+        let pixels = [0u32; 4]
+        let rate: i64 = 0
+        let fault: i64 = 0
+        let pick: u64 = 0
+        let levels = [0i32; 16]
+        for r in 0..SHORTLIST {
+            let mode = ranks[r]
+            for y in 0..4u64 { std.bytes.store_u32_le_slice(mut guess, at + y * STRIDE, std.bytes.load_u32_le(all, mode * 16 + y * 4)) }
+            let coeffs = forward(source, guess, at)
+            let end = quantize(mut coeffs, s.y1, mut levels)
+            let bits = costs.block(levels, 3, 0, end, context)
+            if end > 0 { inverse(coeffs, mut guess, at) }
+            let wrong = error(source, guess, at, 4, 4)
+            let score = (bits + trees[tree + mode].to_i64()) * s.small + 256 * wrong
+            if score < low {
+                low = score
+                pick = mode
+                rate = bits
+                fault = wrong
+                t.levels[n] = levels
+                t.ends[n] = end
+                for y in 0..4u64 { pixels[y] = std.bytes.load_u32_le(guess, at + y * STRIDE) }
+            }
+        }
+        for y in 0..4u64 { std.bytes.store_u32_le_slice(mut work, at + y * STRIDE, pixels[y]) }
+        t.modes[n] = pick.to_u8()
+        t.rate += rate
+        t.header += trees[tree + pick].to_i64()
+        t.error += fault
+        if t.header > allowed || t.score(s.mode) >= limit { return false }
+        let some: u32 = if t.ends[n] > 0 { 1 } else { 0 }
+        above[col] = some
+        beside[row] = some
+        over[col] = pick.to_u8()
+        side[row] = pick.to_u8()
+    }
+    t.pixels = work
+    true
+}
+
+/// Orders the 4x4 modes by prediction error and mode cost, best first.
+@inline
+@overflow(wrap)
+fn rank(source: [u8; 832], at: u64, all: [u8; 160], trees: [u16; 1000], tree: u64, weight: i64) -> [u64; 4] {
+    let r0 = row4(source, at)
+    let r1 = row4(source, at + STRIDE)
+    let r2 = row4(source, at + 2 * STRIDE)
+    let r3 = row4(source, at + 3 * STRIDE)
+    let modes = [0u64; 4]
+    let scores = [std.i64.MAX; 4]
+    for mode in 0..10u64 {
+        let base = mode * 16
+        let d0 = r0 - row4(all, base)
+        let d1 = r1 - row4(all, base + 4)
+        let d2 = r2 - row4(all, base + 8)
+        let d3 = r3 - row4(all, base + 12)
+        let sum = (d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3).to_array()
+        let score = (sum[0] + sum[1] + sum[2] + sum[3]).to_i64() * 256 + trees[tree + mode].to_i64() * weight
+        let n: u64 = SHORTLIST
+        while n > 0 && score < scores[n - 1] {
+            if n < SHORTLIST {
+                scores[n] = scores[n - 1]
+                modes[n] = modes[n - 1]
+            }
+            n -= 1
+        }
+        if n < SHORTLIST {
+            scores[n] = score
+            modes[n] = mode
+        }
+    }
+    modes
+}
+
+@overflow(wrap)
+fn chroma(source: [u8; 832], work: [u8; 832], mode: u32, s: view Segment, costs: view Costs, up: Near, left: Near, top: bool, side: bool, mut t: Trial) {
+    predict(work, mode, CB, 8, top, side, mut t.pixels)
+    predict(work, mode, CR, 8, top, side, mut t.pixels)
+    let above = up.chroma
+    let beside = left.chroma
+    t.rate = 0
+    for n in 0..8u64 {
+        let plane = n >> 2
+        let col = plane * 2 + (n & 1)
+        let row = plane * 2 + ((n >> 1) & 1)
+        let at = CB + plane * 16 + ((n >> 1) & 1) * 4 * STRIDE + (n & 1) * 4
+        let coeffs = forward(source, t.pixels, at)
+        let end = quantize(mut coeffs, s.uv, mut t.levels[n])
+        t.ends[n] = end
+        t.rate += costs.block(t.levels[n], 2, 0, end, above[col] + beside[row])
+        let some: u32 = if end > 0 { 1 } else { 0 }
+        above[col] = some
+        beside[row] = some
+        if end > 0 { inverse(coeffs, mut t.pixels, at) }
+    }
+    t.header = CHROMA_COST[mode]
+    t.error = error(source, t.pixels, CB, 8, 8) + error(source, t.pixels, CR, 8, 8)
+}
+
+/// Puts a macroblock on the tape, in the order of the bitstream.
+@overflow(wrap)
+fn record(luma: view Trial, color: view Trial, is_small: bool, slots: [u32; 64], mut up: Near, mut left: Near, mut tape: Tape) {
+    let kind: u64 = 3
+    let first: u64 = 0
+    if !is_small {
+        tape.add(slots, luma.levels[16], 1, 0, luma.ends[16], up.dc + left.dc)
+        let some: u32 = if luma.ends[16] > 0 { 1 } else { 0 }
+        up.dc = some
+        left.dc = some
+        kind = 0
+        first = 1
+    }
+    for n in 0..16u64 {
+        tape.add(slots, luma.levels[n], kind, first, luma.ends[n], up.luma[n & 3] + left.luma[n >> 2])
+        let some: u32 = if luma.ends[n] > 0 { 1 } else { 0 }
+        up.luma[n & 3] = some
+        left.luma[n >> 2] = some
+    }
+    for n in 0..8u64 {
+        let col = (n >> 2) * 2 + (n & 1)
+        let row = (n >> 2) * 2 + ((n >> 1) & 1)
+        tape.add(slots, color.levels[n], 2, 0, color.ends[n], up.chroma[col] + left.chroma[row])
+        let some: u32 = if color.ends[n] > 0 { 1 } else { 0 }
+        up.chroma[col] = some
+        left.chroma[row] = some
+    }
+}
+
+/// Moves the probabilities to the counts so far. The last call keeps a default when sending the
+/// new value costs more than it saves.
+@overflow(wrap)
+fn settle(tape: view Tape, mut probs: [u8; 1056], last: bool) {
+    for i in 0..1056u64 {
+        let total = tape.total[i].to_u64()
+        let ones = tape.ones[i].to_u64()
+        let old = image.VP8_DEFAULT_TOKEN_PROB[i]
+        if total == 0 {
+            probs[i] = old
+            continue
+        }
+        let next = std.num.max(255 - ones * 255 / total, 1).to_u8()
+        if last {
+            let update = image.VP8_TOKEN_UPDATE[i].to_u32()
+            let before = weigh(ones, total, old) + price(false, update)
+            let after = weigh(ones, total, next) + price(true, update) + 8.0
+            probs[i] = if after < before { next } else { old }
+        } else {
+            probs[i] = next
+        }
+    }
+}
+
+@overflow(wrap)
+fn price(bit: bool, prob: u32) -> f64 { 8.0 - std.f64.log2((if bit { 256 - prob } else { prob }).to_f64()) }
+
+@overflow(wrap)
+fn weigh(ones: u64, total: u64, prob: u8) -> f64 {
+    ones.to_f64() * price(true, prob.to_u32()) + (total - ones).to_f64() * price(false, prob.to_u32())
+}
+
+/// The cost of each 4x4 mode, by the modes above and to the left.
+@overflow(wrap)
+fn mode_costs(costs: view Costs) -> [u16; 1000] {
+    let out = [0u16; 1000]
+    for near in 0..100u64 {
+        for mode in 0..10u32 {
+            let sum: u32 = 0
+            let at: u32 = 0
+            while true {
+                let (bit, next) = turn(mode, at)
+                sum += costs.cost(bit, image.VP8_PRED_PROB[near * 9 + at.to_u64()].to_u32())
+                if next == 9 { break }
+                at = next
+            }
+            out[near * 10 + mode.to_u64()] = sum.to_u16()
+        }
+    }
+    out
+}
+
+/// The branch that `mode` takes at node `at` of the 4x4 mode tree, and the next node. Node 9 ends.
+fn turn(mode: u32, at: u32) -> (bool, u32) {
+    match at {
+        0 => (mode != 0, if mode == 0 { 9 } else { 1 })
+        1 => (mode != 1, if mode == 1 { 9 } else { 2 })
+        2 => (mode != 2, if mode == 2 { 9 } else { 3 })
+        3 => (mode >= 6, if mode >= 6 { 6 } else { 4 })
+        4 => (mode != 3, if mode == 3 { 9 } else { 5 })
+        5 => (mode != 4, 9)
+        6 => (mode != 6, if mode == 6 { 9 } else { 7 })
+        7 => (mode != 7, if mode == 7 { 9 } else { 8 })
+        _ => (mode != 8, 9)
+    }
+}

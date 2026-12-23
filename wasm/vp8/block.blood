@@ -1,0 +1,231 @@
+namespace vp8
+
+/// Work areas have rows of 32 bytes: luma at row 1, column 8, then the two chroma blocks at
+/// row 18, columns 8 and 24. The row above and the column to the left hold the neighbors.
+const STRIDE: u64 = 32
+const LUMA: u64 = 40
+const CB: u64 = 584
+const CR: u64 = 600
+
+const ZIGZAG: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+
+@inline(always)
+@overflow(wrap)
+fn row4(src: [u8], at: u64) -> simd<i32, 4> {
+    let w = std.bytes.load_u32_le(src, at)
+    std.simd.i32x4.from_array([
+        (w & 255).to_i32(), ((w >> 8) & 255).to_i32(), ((w >> 16) & 255).to_i32(), (w >> 24).to_i32(),
+    ])
+}
+
+@inline(always)
+@overflow(wrap)
+fn transpose(a: simd<i32, 4>, b: simd<i32, 4>, c: simd<i32, 4>, d: simd<i32, 4>) -> (simd<i32, 4>, simd<i32, 4>, simd<i32, 4>, simd<i32, 4>) {
+    let x = a.to_array()
+    let y = b.to_array()
+    let z = c.to_array()
+    let w = d.to_array()
+    (
+        std.simd.i32x4.from_array([x[0], y[0], z[0], w[0]]),
+        std.simd.i32x4.from_array([x[1], y[1], z[1], w[1]]),
+        std.simd.i32x4.from_array([x[2], y[2], z[2], w[2]]),
+        std.simd.i32x4.from_array([x[3], y[3], z[3], w[3]]),
+    )
+}
+
+@inline(always)
+fn splat(v: i32) -> simd<i32, 4> { std.simd.i32x4.splat(v) }
+
+/// The DCT of `src - pred`.
+@inline
+@overflow(wrap)
+fn forward(src: [u8], pred: [u8], at: u64) -> [i32; 16] {
+    let (d0, d1, d2, d3) = transpose(
+        row4(src, at) - row4(pred, at),
+        row4(src, at + STRIDE) - row4(pred, at + STRIDE),
+        row4(src, at + 2 * STRIDE) - row4(pred, at + 2 * STRIDE),
+        row4(src, at + 3 * STRIDE) - row4(pred, at + 3 * STRIDE),
+    )
+    let a0 = d0 + d3
+    let a1 = d1 + d2
+    let a2 = d1 - d2
+    let a3 = d0 - d3
+    let (r0, r1, r2, r3) = transpose(
+        (a0 + a1) << splat(3),
+        (a2 * splat(2217) + a3 * splat(5352) + splat(1812)) >> splat(9),
+        (a0 - a1) << splat(3),
+        (a3 * splat(2217) - a2 * splat(5352) + splat(937)) >> splat(9),
+    )
+    let b0 = r0 + r3
+    let b1 = r1 + r2
+    let b2 = r1 - r2
+    let b3 = r0 - r3
+    let out = [0i32; 16]
+    std.simd.i32x4.store_slice((b0 + b1 + splat(7)) >> splat(4), mut out, 0)
+    let odd = (b2 * splat(2217) + b3 * splat(5352) + splat(12000)) >> splat(16)
+    std.simd.i32x4.store_slice(odd + std.simd.i32x4.select(b3 == splat(0), splat(0), splat(1)), mut out, 4)
+    std.simd.i32x4.store_slice((b0 - b1 + splat(7)) >> splat(4), mut out, 8)
+    std.simd.i32x4.store_slice((b3 * splat(2217) - b2 * splat(5352) + splat(51000)) >> splat(16), mut out, 12)
+    out
+}
+
+@inline(always)
+@overflow(wrap)
+fn butterfly(x0: simd<i32, 4>, x1: simd<i32, 4>, x2: simd<i32, 4>, x3: simd<i32, 4>) -> (simd<i32, 4>, simd<i32, 4>, simd<i32, 4>, simd<i32, 4>) {
+    let s = splat(16)
+    let a = x0 + x2
+    let b = x0 - x2
+    let c = ((x1 * splat(35468)) >> s) - ((x3 * splat(20091)) >> s) - x3
+    let d = ((x1 * splat(20091)) >> s) + x1 + ((x3 * splat(35468)) >> s)
+    (a + d, b + c, b - c, a - d)
+}
+
+/// Adds the inverse DCT of `coeffs` to `dst`, exactly as a decoder does.
+@inline
+@overflow(wrap)
+fn inverse(coeffs: [i32], mut dst: [u8; 832], at: u64) {
+    let (t0, t1, t2, t3) = butterfly(
+        std.simd.i32x4.load_slice(coeffs, 0),
+        std.simd.i32x4.load_slice(coeffs, 4),
+        std.simd.i32x4.load_slice(coeffs, 8),
+        std.simd.i32x4.load_slice(coeffs, 12),
+    )
+    let (c0, c1, c2, c3) = transpose(t0, t1, t2, t3)
+    let (o0, o1, o2, o3) = butterfly(c0 + splat(4), c1, c2, c3)
+    let (r0, r1, r2, r3) = transpose(o0, o1, o2, o3)
+    add4(mut dst, at, r0)
+    add4(mut dst, at + STRIDE, r1)
+    add4(mut dst, at + 2 * STRIDE, r2)
+    add4(mut dst, at + 3 * STRIDE, r3)
+}
+
+@inline(always)
+@overflow(wrap)
+fn add4(mut dst: [u8; 832], at: u64, delta: simd<i32, 4>) {
+    let v = std.simd.i32x4.clamp(row4(dst, at) + (delta >> splat(3)), 0, 255).to_array()
+    let w = v[0].to_u32() | (v[1].to_u32() << 8) | (v[2].to_u32() << 16) | (v[3].to_u32() << 24)
+    std.bytes.store_u32_le_slice(mut dst, at, w)
+}
+
+@overflow(wrap)
+fn forward_wht(dc: [i32]) -> [i32; 16] {
+    let tmp = [0i32; 16]
+    for i in 0..4u64 {
+        let n = i * 4
+        let a0 = dc[n] + dc[n + 2]
+        let a1 = dc[n + 1] + dc[n + 3]
+        let a2 = dc[n + 1] - dc[n + 3]
+        let a3 = dc[n] - dc[n + 2]
+        tmp[n] = a0 + a1
+        tmp[n + 1] = a3 + a2
+        tmp[n + 2] = a3 - a2
+        tmp[n + 3] = a0 - a1
+    }
+    let out = [0i32; 16]
+    for i in 0..4u64 {
+        let a0 = tmp[i] + tmp[i + 8]
+        let a1 = tmp[i + 4] + tmp[i + 12]
+        let a2 = tmp[i + 4] - tmp[i + 12]
+        let a3 = tmp[i] - tmp[i + 8]
+        out[i] = (a0 + a1) >> 1
+        out[i + 4] = (a3 + a2) >> 1
+        out[i + 8] = (a3 - a2) >> 1
+        out[i + 12] = (a0 - a1) >> 1
+    }
+    out
+}
+
+@overflow(wrap)
+fn inverse_wht(src: [i32]) -> [i32; 16] {
+    let tmp = [0i32; 16]
+    for i in 0..4u64 {
+        let a0 = src[i] + src[i + 12]
+        let a1 = src[i + 4] + src[i + 8]
+        let a2 = src[i + 4] - src[i + 8]
+        let a3 = src[i] - src[i + 12]
+        tmp[i] = a0 + a1
+        tmp[i + 8] = a0 - a1
+        tmp[i + 4] = a3 + a2
+        tmp[i + 12] = a3 - a2
+    }
+    let out = [0i32; 16]
+    for i in 0..4u64 {
+        let n = i * 4
+        let dc = tmp[n] + 3
+        let a0 = dc + tmp[n + 3]
+        let a1 = tmp[n + 1] + tmp[n + 2]
+        let a2 = tmp[n + 1] - tmp[n + 2]
+        let a3 = dc - tmp[n + 3]
+        out[n] = (a0 + a1) >> 3
+        out[n + 1] = (a3 + a2) >> 3
+        out[n + 2] = (a0 - a1) >> 3
+        out[n + 3] = (a3 - a2) >> 3
+    }
+    out
+}
+
+/// The squared error of `rows` rows of `size` bytes, where `size` is a multiple of 4.
+@inline
+@overflow(wrap)
+fn error(a: [u8], b: [u8], at: u64, size: u64, rows: u64) -> i64 {
+    let sum = splat(0)
+    for y in 0..rows {
+        let from = at + y * STRIDE
+        for x in 0..size / 4 {
+            let d = row4(a, from + x * 4) - row4(b, from + x * 4)
+            sum = sum + d * d
+        }
+    }
+    let s = sum.to_array()
+    (s[0] + s[1] + s[2] + s[3]).to_i64()
+}
+
+struct Matrix {
+    step: [i32; 16],
+    scale: [i32; 16],
+    bias: [i32; 16],
+    sharpen: [i32; 16],
+}
+
+const SHARPEN: [i32; 16] = [0, 30, 60, 90, 30, 60, 90, 90, 60, 90, 90, 90, 90, 90, 90, 90]
+
+/// `dc_bias` and `ac_bias` are the rounding points in 1/256 of a step.
+@overflow(wrap)
+fn Matrix.new(dc: i32, ac: i32, dc_bias: i32, ac_bias: i32, sharp: bool) -> Matrix {
+    let m = Matrix { step: [ac; 16], scale: [(1 << 17) / ac; 16], bias: [ac_bias << 9; 16], sharpen: [0; 16] }
+    m.step[0] = dc
+    m.scale[0] = (1 << 17) / dc
+    m.bias[0] = dc_bias << 9
+    if sharp { for i in 0..16u64 { m.sharpen[i] = (SHARPEN[i] * m.step[i]) >> 11 } }
+    m
+}
+
+@overflow(wrap)
+fn Matrix.average(m: view Matrix) -> i32 { (m.step[0] + m.step[1] * 15 + 8) >> 4 }
+
+/// Quantizes `coeffs` into `levels`, puts back the values a decoder will see, and returns one
+/// more than the zigzag position of the last level.
+@inline
+@overflow(wrap)
+fn quantize(mut coeffs: [i32; 16], m: view Matrix, mut levels: [i32; 16]) -> u32 {
+    let any = splat(0)
+    for i in 0..4u64 {
+        let at = i * 4
+        let v = std.simd.i32x4.load_slice(coeffs, at)
+        let sign = v >> splat(31)
+        let size = (v ^ sign) - sign + std.simd.i32x4.load_slice(m.sharpen, at)
+        let level = std.simd.i32x4.min(
+            (size * std.simd.i32x4.load_slice(m.scale, at) + std.simd.i32x4.load_slice(m.bias, at)) >> splat(17),
+            splat(2047),
+        )
+        let signed = (level ^ sign) - sign
+        any = any | level
+        std.simd.i32x4.store_slice(signed, mut levels, at)
+        std.simd.i32x4.store_slice(signed * std.simd.i32x4.load_slice(m.step, at), mut coeffs, at)
+    }
+    let a = any.to_array()
+    if (a[0] | a[1] | a[2] | a[3]) == 0 { return 0 }
+    let end: u32 = 16
+    while end > 0 && levels[ZIGZAG[end - 1]] == 0 { end -= 1 }
+    end
+}

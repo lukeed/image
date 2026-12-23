@@ -1,0 +1,119 @@
+namespace vp8
+
+/// Predicts a square block of 8 or 16 pixels from its neighbors in `work`.
+/// Modes: 0 average, 1 gradient, 2 from above, 3 from the left.
+@overflow(wrap)
+fn predict(work: [u8], mode: u32, at: u64, size: u64, top: bool, left: bool, mut out: [u8; 832]) {
+    if mode == 0 {
+        let sum: u32 = 0
+        if top { for i in 0..size { sum += work[at - STRIDE + i].to_u32() } }
+        if left { for i in 0..size { sum += work[at + i * STRIDE - 1].to_u32() } }
+        let count = size.to_u32() * (if top && left { 2 } else { 1 })
+        let v = if top || left { ((sum + count / 2) / count).to_u8() } else { 128 }
+        for y in 0..size { for x in 0..size { out[at + y * STRIDE + x] = v } }
+        return
+    }
+    if mode == 2 {
+        for y in 0..size { for x in 0..size { out[at + y * STRIDE + x] = work[at - STRIDE + x] } }
+        return
+    }
+    if mode == 3 {
+        for y in 0..size {
+            let v = work[at + y * STRIDE - 1]
+            for x in 0..size { out[at + y * STRIDE + x] = v }
+        }
+        return
+    }
+    let corner = work[at - STRIDE - 1].to_i32()
+    for y in 0..size {
+        let base = work[at + y * STRIDE - 1].to_i32() - corner
+        for x in 0..size { out[at + y * STRIDE + x] = clip(work[at - STRIDE + x].to_i32() + base) }
+    }
+}
+
+@inline(always)
+fn clip(v: i32) -> u8 { (if v < 0 { 0 } else if v > 255 { 255 } else { v }).to_u8() }
+
+@inline(always)
+@overflow(wrap)
+fn mid(a: u32, b: u32) -> u8 { ((a + b + 1) >> 1).to_u8() }
+
+@inline(always)
+@overflow(wrap)
+fn blur(a: u32, b: u32, c: u32) -> u8 { ((a + 2 * b + c + 2) >> 2).to_u8() }
+
+/// The ten 4x4 predictions, 16 bytes each, in the order of the bitstream's mode numbers.
+@overflow(wrap)
+fn predict4(work: [u8], at: u64) -> [u8; 160] {
+    let up = at - STRIDE
+    let x = work[up - 1].to_u32()
+    let a = work[up].to_u32()
+    let b = work[up + 1].to_u32()
+    let c = work[up + 2].to_u32()
+    let d = work[up + 3].to_u32()
+    let e = work[up + 4].to_u32()
+    let f = work[up + 5].to_u32()
+    let g = work[up + 6].to_u32()
+    let h = work[up + 7].to_u32()
+    let i = work[at - 1].to_u32()
+    let j = work[at + STRIDE - 1].to_u32()
+    let k = work[at + 2 * STRIDE - 1].to_u32()
+    let l = work[at + 3 * STRIDE - 1].to_u32()
+    let out = [0u8; 160]
+
+    let mean = ((a + b + c + d + i + j + k + l + 4) >> 3).to_u8()
+    for n in 0..16u64 { out[n] = mean }
+
+    let above = [a, b, c, d]
+    let beside = [i, j, k, l]
+    for n in 0..16u64 {
+        out[16 + n] = clip(above[n & 3].to_i32() + beside[n >> 2].to_i32() - x.to_i32())
+    }
+
+    let ve = [blur(x, a, b), blur(a, b, c), blur(b, c, d), blur(c, d, e)]
+    let he = [blur(x, i, j), blur(i, j, k), blur(j, k, l), blur(k, l, l)]
+    for n in 0..16u64 {
+        out[32 + n] = ve[n & 3]
+        out[48 + n] = he[n >> 2]
+    }
+
+    let xa = blur(i, x, a)
+    let ab = blur(x, a, b)
+    let bc = blur(a, b, c)
+    let cd = blur(b, c, d)
+    let ix = blur(j, i, x)
+    let ji = blur(k, j, i)
+    let kj = blur(l, k, j)
+    put(mut out, 64, [xa, ab, bc, cd, ix, xa, ab, bc, ji, ix, xa, ab, kj, ji, ix, xa])
+
+    let m0 = mid(x, a)
+    let m1 = mid(a, b)
+    let m2 = mid(b, c)
+    let m3 = mid(c, d)
+    put(mut out, 80, [m0, m1, m2, m3, xa, ab, bc, cd, ix, m0, m1, m2, ji, xa, ab, bc])
+
+    let de = blur(c, d, e)
+    let ef = blur(d, e, f)
+    let fg = blur(e, f, g)
+    let gh = blur(f, g, h)
+    let hh = blur(g, h, h)
+    put(mut out, 96, [bc, cd, de, ef, cd, de, ef, fg, de, ef, fg, gh, ef, fg, gh, hh])
+
+    let m4 = mid(d, e)
+    put(mut out, 112, [m1, m2, m3, m4, bc, cd, de, ef, m2, m3, m4, fg, cd, de, ef, gh])
+
+    let xi = mid(i, x)
+    let ij = mid(j, i)
+    let jk = mid(k, j)
+    let kl = mid(l, k)
+    put(mut out, 128, [xi, xa, ab, bc, ij, ix, xi, xa, jk, ji, ij, ix, kl, kj, jk, ji])
+
+    let last = l.to_u8()
+    let jl = blur(j, k, l)
+    let ll = blur(k, l, l)
+    put(mut out, 144, [ij, blur(i, j, k), jk, jl, jk, jl, kl, ll, kl, ll, last, last, last, last, last, last])
+    out
+}
+
+@inline(always)
+fn put(mut out: [u8; 160], at: u64, block: [u8; 16]) { for n in 0..16u64 { out[at + n] = block[n] } }

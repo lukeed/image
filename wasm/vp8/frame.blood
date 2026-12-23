@@ -1,0 +1,171 @@
+namespace vp8
+
+/// Writes the frame header, the modes and the levels.
+@overflow(wrap)
+fn assemble(frame: view Frame, plan: view Plan, w: u32, h: u32, cols: u64) -> Option<Vec<u8>> {
+    let b = Bits.new()
+    b.uint(0, 2)
+
+    let sizes = [0u32; 4]
+    let coded: u32 = 0
+    for c in frame.choices {
+        sizes[c.segment.to_u64()] += 1
+        if !c.skip { coded += 1 }
+    }
+    let total = frame.choices.len().to_u32()
+    let split = [
+        chance(sizes[0] + sizes[1], total),
+        chance(sizes[0], sizes[0] + sizes[1]),
+        chance(sizes[2], sizes[2] + sizes[3]),
+    ]
+    let several = sizes[0] < total
+    b.put(several, 128)
+    if several {
+        b.uint(3, 2)
+        b.put(true, 128)
+        for s in plan.segments { b.optional(s.q.to_i32(), 7) }
+        for s in plan.segments { b.optional(s.filter.to_i32(), 6) }
+        for p in split {
+            b.put(p != 255, 128)
+            if p != 255 { b.uint(p, 8) }
+        }
+    }
+    b.put(false, 128)
+    b.uint(plan.segments[0].filter, 6)
+    b.uint(0, 3)
+    b.put(false, 128)
+    b.uint(0, 2)
+
+    b.uint(plan.segments[0].q, 7)
+    for delta in [0i32, 0, 0, plan.chroma_dc, plan.chroma_ac] { b.optional(delta, 4) }
+    b.put(false, 128)
+    for i in 0..1056u64 {
+        let changed = frame.probs[i] != image.VP8_DEFAULT_TOKEN_PROB[i]
+        b.put(changed, image.VP8_TOKEN_UPDATE[i].to_u32())
+        if changed { b.uint(frame.probs[i].to_u32(), 8) }
+    }
+    let rest = chance(coded, total)
+    b.put(true, 128)
+    b.uint(rest, 8)
+
+    let up: Vec<[u8; 4]> = []
+    for _ in 0..cols { up.push([0; 4]) }
+    let left = [0u8; 4]
+    for index in 0..frame.choices.len() {
+        let mx = index % cols
+        if mx == 0 { left = [0; 4] }
+        let c = frame.choices[index]
+        if several {
+            let high = c.segment >= 2
+            b.put(high, split[0])
+            b.put(c.segment & 1 != 0, if high { split[2] } else { split[1] })
+        }
+        b.put(c.skip, rest)
+        b.put(!c.small, 145)
+        if c.small {
+            let above = up[mx]
+            for n in 0..16u64 {
+                let base = (above[n & 3].to_u64() * 10 + left[n >> 2].to_u64()) * 9
+                let mode = c.modes[n]
+                let at: u32 = 0
+                while at != 9 {
+                    let (bit, next) = turn(mode.to_u32(), at)
+                    b.put(bit, image.VP8_PRED_PROB[base + at.to_u64()].to_u32())
+                    at = next
+                }
+                above[n & 3] = mode
+                left[n >> 2] = mode
+            }
+            up[mx] = above
+        } else {
+            let paired = c.mode == 1 || c.mode == 3
+            b.put(paired, 156)
+            if paired { b.put(c.mode == 1, 128) } else { b.put(c.mode == 2, 163) }
+            up[mx] = [c.mode; 4]
+            left = [c.mode; 4]
+        }
+        b.put(c.chroma != 0, 142)
+        if c.chroma != 0 {
+            b.put(c.chroma != 2, 114)
+            if c.chroma != 2 { b.put(c.chroma != 3, 183) }
+        }
+    }
+    b.finish()
+    let first = b.bytes.len()
+    if first >= 1 << 19 { return .None }
+
+    let tokens = levels(frame, cols)
+    let out: Vec<u8> = Vec.with_capacity_u8(first + tokens.len() + 10)
+    let tag = (1 << 4) | (first.to_u32() << 5)
+    for byte in [tag & 255, (tag >> 8) & 255, tag >> 16, 0x9d, 1, 0x2a, w & 255, w >> 8, h & 255, h >> 8] { out.push(byte.to_u8()) }
+    out.push_bytes(b.bytes)
+    out.push_bytes(tokens)
+    .Some(out)
+}
+
+@overflow(wrap)
+fn chance(zeros: u32, total: u32) -> u32 {
+    if total == 0 { return 255 }
+    std.num.max((zeros.to_u64() * 255 + total.to_u64() / 2) / total.to_u64(), 1).to_u32()
+}
+
+/// Writes the second partition.
+@overflow(wrap)
+fn levels(frame: view Frame, cols: u64) -> Vec<u8> {
+    let b = Bits.new()
+    let slots = Costs.new().slot
+    let masks = frame.tape.masks.view_of()
+    let values = frame.tape.values.view_of()
+    let block: u64 = 0
+    let value: u64 = 0
+    let up: Vec<Near> = []
+    for _ in 0..cols { up.push(FAR) }
+    let left = FAR
+    for index in 0..frame.choices.len() {
+        let mx = index % cols
+        if mx == 0 { left = FAR }
+        let c = frame.choices[index]
+        let above = up[mx]
+        if c.skip {
+            above.luma = [0; 4]
+            above.chroma = [0; 4]
+            left.luma = [0; 4]
+            left.chroma = [0; 4]
+            if !c.small {
+                above.dc = 0
+                left.dc = 0
+            }
+            up[mx] = above
+            continue
+        }
+        if !c.small {
+            let mask = masks[block].to_u32()
+            let some = write_block(mut b, frame.probs, slots, mask, values[value..], 1, 0, above.dc + left.dc)
+            above.dc = some
+            left.dc = some
+            block += 1
+            value += mask.popcount().to_u64()
+        }
+        for n in 0..24u64 {
+            let mask = masks[block].to_u32()
+            if n < 16 {
+                let context = above.luma[n & 3] + left.luma[n >> 2]
+                let some = write_block(mut b, frame.probs, slots, mask, values[value..], if c.small { 3 } else { 0 }, if c.small { 0 } else { 1 }, context)
+                above.luma[n & 3] = some
+                left.luma[n >> 2] = some
+            } else {
+                let plane = (n - 16) >> 2
+                let col = plane * 2 + (n & 1)
+                let row = plane * 2 + ((n >> 1) & 1)
+                let some = write_block(mut b, frame.probs, slots, mask, values[value..], 2, 0, above.chroma[col] + left.chroma[row])
+                above.chroma[col] = some
+                left.chroma[row] = some
+            }
+            block += 1
+            value += mask.popcount().to_u64()
+        }
+        up[mx] = above
+    }
+    b.finish()
+    move b.bytes
+}

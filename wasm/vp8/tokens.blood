@@ -1,0 +1,198 @@
+namespace vp8
+
+/// The tree path of each level class, as `prob * 2 + bit` steps: levels 0 to 4, then the six
+/// categories of larger levels.
+const PATH: [[u8; 6]; 11] = [
+    [2, 0, 0, 0, 0, 0],
+    [3, 4, 0, 0, 0, 0],
+    [3, 5, 6, 8, 0, 0],
+    [3, 5, 6, 9, 10, 0],
+    [3, 5, 6, 9, 11, 0],
+    [3, 5, 7, 12, 14, 0],
+    [3, 5, 7, 12, 15, 0],
+    [3, 5, 7, 13, 16, 18],
+    [3, 5, 7, 13, 16, 19],
+    [3, 5, 7, 13, 17, 20],
+    [3, 5, 7, 13, 17, 21],
+]
+const STEPS: [u64; 11] = [1, 2, 4, 5, 5, 5, 5, 6, 6, 6, 6]
+
+const EXTRA_BASE: [u32; 6] = [5, 7, 11, 19, 35, 67]
+const EXTRA_SIZE: [u64; 6] = [1, 2, 3, 4, 5, 11]
+const EXTRA: [[u8; 11]; 6] = [
+    [159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [165, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0],
+    [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0],
+    [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0],
+    [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129],
+]
+
+const LEVELS: u64 = 68
+
+@inline
+fn class(level: u32) -> u64 {
+    if level < 5 { return level.to_u64() }
+    if level < 7 { 5 } else if level < 11 { 6 } else if level < 19 { 7 } else if level < 35 { 8 } else if level < 67 { 9 } else { 10 }
+}
+
+/// Costs in 1/256 of a bit. A slot is `(kind * 8 + band) * 3 + context`.
+struct Costs {
+    bit: [u16; 257],
+    fixed: [u16; 2048],
+    level: [u16; 6528],
+    more: [u16; 96],
+    end: [u16; 96],
+    slot: [u32; 64],
+}
+
+@overflow(wrap)
+fn Costs.new() -> Costs {
+    let c = Costs { bit: [0; 257], fixed: [0; 2048], level: [0; 6528], more: [0; 96], end: [0; 96], slot: [0; 64] }
+    for i in 0..257u64 {
+        let p = if i == 0 { 0.5 } else { i.to_f64() }
+        c.bit[i] = ((8.0 - std.f64.log2(p)) * 256.0 + 0.5).to_u16()
+    }
+    for v in 1..2048u32 {
+        let sum: u32 = 256
+        let kind = class(v)
+        if kind > 4 {
+            let extra = v - EXTRA_BASE[kind - 5]
+            let size = EXTRA_SIZE[kind - 5]
+            for n in 0..size { sum += c.cost((extra >> (size - 1 - n).to_u32()) & 1 != 0, EXTRA[kind - 5][n].to_u32()) }
+        }
+        c.fixed[v] = sum.to_u16()
+    }
+    for kind in 0..4u64 {
+        for n in 0..16u64 { c.slot[kind * 16 + n] = ((kind * 8 + image.VP8_BANDS[n].to_u64()) * 3).to_u32() }
+    }
+    c
+}
+
+@inline(always)
+@overflow(wrap)
+fn Costs.cost(c: view Costs, bit: bool, prob: u32) -> u32 {
+    c.bit[if bit { 256 - prob } else { prob }].to_u32()
+}
+
+@overflow(wrap)
+fn Costs.update(mut c: Costs, probs: [u8; 1056]) {
+    for slot in 0..96u64 {
+        let at = slot * 11
+        let more = c.cost(true, probs[at].to_u32())
+        c.more[slot] = more.to_u16()
+        c.end[slot] = c.cost(false, probs[at].to_u32()).to_u16()
+        let base = if slot % 3 == 0 { 0 } else { more }
+        for v in 0..LEVELS {
+            let kind = class(v.to_u32())
+            let sum = base
+            for n in 0..STEPS[kind] {
+                let step = PATH[kind][n].to_u64()
+                sum += c.cost(step & 1 != 0, probs[at + (step >> 1)].to_u32())
+            }
+            c.level[slot * LEVELS + v] = sum.to_u16()
+        }
+    }
+}
+
+/// The cost of one block. `end` is one more than the zigzag position of its last level.
+@inline
+@overflow(wrap)
+fn Costs.block(c: view Costs, levels: [i32; 16], kind: u64, first: u64, end: u32, context: u32) -> i64 {
+    let slot = (c.slot[kind * 16 + first] + context).to_u64()
+    let stop = end.to_u64()
+    if stop <= first { return c.end[slot].to_i64() }
+    let sum: u32 = if context == 0 { c.more[slot].to_u32() } else { 0 }
+    let n = first
+    while n < stop {
+        let level = levels[ZIGZAG[n & 15]]
+        let size = (if level < 0 { -level } else { level }).to_u32()
+        sum += c.level[slot * LEVELS + std.num.min(size, 67).to_u64()].to_u32() + c.fixed[size & 2047].to_u32()
+        n += 1
+        if n < 16 { slot = (c.slot[kind * 16 + n] + std.num.min(size, 2)).to_u64() }
+    }
+    if n < 16 { sum += c.end[slot].to_u32() }
+    sum.to_i64()
+}
+
+/// Every level of the frame in coding order, with the counts that set the probabilities.
+struct Tape {
+    masks: Vec<u16>,
+    values: Vec<i16>,
+    ones: [u32; 1056],
+    total: [u32; 1056],
+}
+
+fn Tape.new() -> Tape { Tape { masks: [], values: [], ones: [0; 1056], total: [0; 1056] } }
+
+@inline(always)
+@overflow(wrap)
+fn Tape.count(mut t: Tape, at: u64, bit: bool) {
+    t.total[at] += 1
+    if bit { t.ones[at] += 1 }
+}
+
+@overflow(wrap)
+fn Tape.add(mut t: Tape, slots: [u32; 64], levels: [i32; 16], kind: u64, first: u64, end: u32, context: u32) {
+    let slot = (slots[kind * 16 + first] + context).to_u64() * 11
+    let stop = end.to_u64()
+    let more = stop > first
+    t.count(slot, more)
+    let mask: u32 = 0
+    let n = first
+    while n < stop {
+        let level = levels[ZIGZAG[n & 15]]
+        let size = (if level < 0 { -level } else { level }).to_u32()
+        if size > 0 {
+            mask |= 1 << n.to_u32()
+            t.values.push(level.to_i16())
+        }
+        let tree = class(size)
+        for i in 0..STEPS[tree] {
+            let step = PATH[tree][i].to_u64()
+            t.count(slot + (step >> 1), step & 1 != 0)
+        }
+        n += 1
+        if n < 16 {
+            slot = (slots[kind * 16 + n] + std.num.min(size, 2)).to_u64() * 11
+            if size > 0 { t.count(slot, n < stop) }
+        }
+    }
+    t.masks.push(mask.to_u16())
+}
+
+/// Writes one block and returns whether it had a level.
+@overflow(wrap)
+fn write_block(mut b: Bits, probs: [u8; 1056], slots: [u32; 64], mask: u32, values: [i16], kind: u64, first: u64, context: u32) -> u32 {
+    let slot = (slots[kind * 16 + first] + context).to_u64() * 11
+    let stop = (32 - mask.leading_zeros()).to_u64()
+    b.put(mask != 0, probs[slot].to_u32())
+    if mask == 0 { return 0 }
+    let n = first
+    let next: u64 = 0
+    while n < stop {
+        let level: i32 = 0
+        if mask & (1 << n.to_u32()) != 0 {
+            level = values[next].to_i32()
+            next += 1
+        }
+        let size = (if level < 0 { -level } else { level }).to_u32()
+        let tree = class(size)
+        for i in 0..STEPS[tree] {
+            let step = PATH[tree][i].to_u64()
+            b.put(step & 1 != 0, probs[slot + (step >> 1)].to_u32())
+        }
+        if tree > 4 {
+            let extra = size - EXTRA_BASE[tree - 5]
+            let width = EXTRA_SIZE[tree - 5]
+            for i in 0..width { b.put((extra >> (width - 1 - i).to_u32()) & 1 != 0, EXTRA[tree - 5][i].to_u32()) }
+        }
+        if size > 0 { b.put(level < 0, 128) }
+        n += 1
+        if n < 16 {
+            slot = (slots[kind * 16 + n] + std.num.min(size, 2)).to_u64() * 11
+            if size > 0 { b.put(n < stop, probs[slot].to_u32()) }
+        }
+    }
+    1
+}
