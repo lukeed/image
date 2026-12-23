@@ -21,4 +21,4 @@ Each time is a median, and the best of two rounds.
 
 ## Memory
 
-Each library and task gets a new process. It loads the input, resets the kernel's peak counter, makes one call, and reads the peak again. The number is how much that call added. It only works on Linux.
+Each library and task gets a new process. It loads the input, waits until the process stops giving memory back, resets the kernel's peak counter, makes one call, and reads the peak again. The number is how much that call added. It only works on Linux.

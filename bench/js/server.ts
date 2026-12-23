@@ -59,9 +59,17 @@ async function peak(call: () => Promise<number>): Promise<number> {
     let status = await readFile("/proc/self/status", "utf8");
     return Number(new RegExp(`${name}:\\s+(\\d+)`).exec(status)?.[1]) * 1024;
   };
-  globalThis.gc?.();
+  // The engine gives memory back some time after a collection.
+  let start = Infinity;
+  while (true) {
+    globalThis.gc?.();
+    await new Promise((done) => setTimeout(done, 100));
+    let now = await field("VmRSS");
+    if (now >= start) break;
+    start = now;
+  }
   await writeFile("/proc/self/clear_refs", "5");
-  let start = await field("VmRSS");
+  start = await field("VmRSS");
   await call();
   return (await field("VmHWM")) - start;
 }
