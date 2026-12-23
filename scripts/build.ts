@@ -1,30 +1,46 @@
-import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { $ } from "bun";
 
 const ROOT = join(import.meta.dir, "..");
 const OUT = join(ROOT, "dist");
-const FILE = join(OUT, "image.wasm");
+const BUILDS = {
+  image: "pixels",
+  jpeg: "jpeg_build",
+  png: "png_build",
+  webp: "webp_build",
+  resize: "resize_build",
+};
 
 process.env.BLOOD_WASM_LD ??= await rust();
 
 $.cwd(ROOT);
 await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT);
-await $`blood build pixels --opt s --emit cdylib --target wasm32-unknown-unknown -o ${FILE}`;
-await $`wasm-opt -O3 --mvp-features --enable-simd --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug --strip-producers ${FILE} -o ${FILE}`;
+let work: Promise<unknown>[] = [$`bun --bun tsc -p tsconfig.json`.then()];
+// Blood cancels a build when another one starts in the same workspace.
+for (let [name, target] of Object.entries(BUILDS)) {
+  await $`blood build ${target} --opt s --emit cdylib --target wasm32-unknown-unknown -o ${file(name)}`;
+  work.push(finish(name));
+}
+await Promise.all(work);
+for (let name of ["wasm.d.ts", "package.json"])
+  await copyFile(join(ROOT, "src", name), join(OUT, name));
 
-await $`bun --bun tsc -p tsconfig.json`;
-for (let kind of ["source", "file", "node", "fetch"])
-  await copyFile(
-    join(ROOT, `src/load/image.${kind}.js`),
-    join(OUT, `image.${kind}.js`),
-  );
-await copyFile(join(ROOT, "src/wasm.d.ts"), join(OUT, "wasm.d.ts"));
-await writeFile(
-  join(OUT, "package.json"),
-  await Bun.file(join(ROOT, "src/package.json")).text(),
-);
+function file(name: string) {
+  return join(OUT, `${name}.wasm`);
+}
+
+async function finish(name: string) {
+  await $`wasm-opt -O3 --mvp-features --enable-simd --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug --strip-producers ${file(name)} -o ${file(name)}`;
+  for (let kind of ["source", "file", "node", "fetch"]) {
+    let code = await Bun.file(join(ROOT, `src/load/${kind}.js`)).text();
+    await Bun.write(
+      join(OUT, `${name}.${kind}.js`),
+      code.replaceAll("NAME", name),
+    );
+  }
+}
 
 /** Blood needs `wasm-ld` from LLVM 23 or later, and Rust ships one. */
 async function rust() {

@@ -1,0 +1,19 @@
+namespace jpeg_build
+
+@export("inspect")
+pub fn inspect(src: [u8]) -> i32 needs { shared.Host } {
+    shared.describe(src, try image.jpeg_inspect(src, shared.ANY))
+}
+
+@export("decode")
+pub fn decode(src: [u8], pixels: u32, scale: u32, orient: bool) -> i32 needs { shared.Host } {
+    let out: Vec<u8> = []
+    let caps = image.Caps { max_pixels: pixels.to_u64() }
+    let result = try image.jpeg_append(src, caps, image.JpegOptions { scale }, mut out)
+    shared.show(src, result, move out, orient)
+}
+
+@export("jpeg")
+pub fn jpeg(src: [u8], w: u32, h: u32, quality: u32, chroma: u32) -> i32 needs { shared.Host } {
+    shared.send(try shared.jpeg(shared.load(src, w, h), quality, chroma))
+}

@@ -1,171 +1,69 @@
 import load from "#image";
 
+import {
+  check,
+  checkLimit,
+  decode,
+  FILTERS,
+  FORMATS,
+  inspect,
+  jpeg,
+  jpegInput,
+  LIMIT,
+  png,
+  resize,
+  run,
+  webp,
+  WEBP_SIDE,
+  webpInput,
+} from "./common.js";
 import { Engine } from "./engine.js";
 
+import type {
+  DecodeOptions,
+  Info,
+  JpegDecodeOptions,
+  JpegOptions,
+  Pixels,
+  Read,
+  ResizeOptions,
+  Scale,
+  WebpOptions,
+  WriteJpeg,
+  WritePng,
+  WriteWebp,
+} from "./common.js";
 import type { Bytes } from "./engine.js";
 
-export type Format = "png" | "jpeg" | "gif" | "webp" | "bmp" | "qoi" | "ppm";
+export type ConvertOptions = DecodeOptions &
+  ResizeOptions &
+  (
+    | ({ to: "jpeg" } & JpegOptions)
+    | { to: "png" }
+    | ({ to: "webp" } & WebpOptions)
+  );
 
-export type Info = {
-  /** The size after `orientation` is applied, which is what `decode` returns. */
-  width: number;
-  height: number;
-  format: Format;
-  /** Channels per pixel in the file. Indexed images have one. */
-  channels: number;
-  alpha: boolean;
-  /**
-   * The EXIF orientation, from 1 to 8. 1 is upright, and 6 is a typical
-   * portrait phone photo.
-   */
-  orientation: number;
-};
-
-/**
- * RGBA pixels, 8 bits per channel, alpha not premultiplied. An `ImageData` is
- * one.
- */
-export type Pixels = {
-  width: number;
-  height: number;
-  data: Uint8ClampedArray<ArrayBuffer>;
-};
-
-export type DecodeOptions = {
-  /**
-   * The most pixels to accept. Checked before any pixel memory is allocated.
-   *
-   * @default 32_000_000
-   */
-  limit?: number;
-  /**
-   * Decodes a JPEG at this fraction of its size, which is faster than a resize.
-   * Other formats ignore it.
-   *
-   * @default 1
-   */
-  scale?: 1 | 0.5 | 0.25 | 0.125;
-  /**
-   * Turns the pixels upright, as the EXIF orientation of a JPEG, PNG or WebP
-   * asks.
-   *
-   * @default true
-   */
-  orient?: boolean;
-};
-
-export type Filter = "lanczos" | "bicubic" | "bilinear" | "box" | "nearest";
-
-export type ResizeOptions = {
-  /** Leave out one side to keep the aspect ratio. */
-  width?: number;
-  height?: number;
-  /** @default "lanczos" */
-  filter?: Filter;
-};
-
-export type JpegOptions = {
-  /**
-   * From 1 to 100.
-   *
-   * @default 80
-   */
-  quality?: number;
-  /** @default "4:2:0" */
-  chroma?: "4:2:0" | "4:4:4";
-};
-
-export type WebpOptions = {
-  /**
-   * From 0 to 100. Lossless files ignore it.
-   *
-   * @default 80
-   */
-  quality?: number;
-  /**
-   * Keeps every pixel. Without it, color under fully transparent pixels is lost.
-   *
-   * @default false
-   */
-  lossless?: boolean;
-};
-
-export type Reason = "malformed" | "unsupported" | "limit";
-
-export class ImageError extends Error {
-  name = "ImageError";
-  code: Reason;
-
-  constructor(code: Reason) {
-    super(MESSAGES[code]);
-    this.code = code;
-  }
-}
-
-type Encode = (
-  pointer: number,
-  length: number,
-  width: number,
-  height: number,
-) => number;
-
-type Exports = {
-  inspect(pointer: number, length: number): number;
-  decode(
+type Convert = {
+  convert(
     pointer: number,
     length: number,
     limit: number,
-    scale: number,
     orient: number,
-  ): number;
-  resize(
-    pointer: number,
-    length: number,
     width: number,
     height: number,
-    toWidth: number,
-    toHeight: number,
     filter: number,
-  ): number;
-  jpeg(
-    pointer: number,
-    length: number,
-    width: number,
-    height: number,
+    to: number,
     quality: number,
     chroma: number,
   ): number;
-  png: Encode;
-  webp(
-    pointer: number,
-    length: number,
-    width: number,
-    height: number,
-    quality: number,
-  ): number;
 };
 
-const FORMATS = ["png", "jpeg", "gif", "webp", "bmp", "qoi", "ppm"] as const;
-const CODES = ["malformed", "unsupported", "limit"] as const;
-const FILTERS = {
-  lanczos: 0,
-  nearest: 1,
-  box: 2,
-  bilinear: 3,
-  bicubic: 4,
-} as const;
-const MESSAGES = {
-  malformed: "The image is damaged",
-  unsupported: "The image format is not supported",
-  limit: "The image has too many pixels",
-} as const;
+type Exports = Read & Scale & WriteJpeg & WritePng & WriteWebp & Convert;
 
 /**
  * @example
  *   let image = await Image.init();
- *   let photo = image.decode(bytes);
- *   let thumb = image.resize(photo, { width: 320 });
- *   let output = image.jpeg(thumb, { quality: 80 });
+ *   let output = image.convert(bytes, { to: "webp", width: 320 });
  */
 export class Image {
   #engine: Engine<Exports>;
@@ -180,100 +78,63 @@ export class Image {
 
   /** Reads the size and format from the header only. */
   inspect(bytes: Uint8Array): Info {
-    let [head] = this.#run(bytes, (wasm, pointer, length) =>
-      wasm.inspect(pointer, length),
-    );
-    return info(head);
+    return inspect(this.#engine, bytes);
   }
 
-  /** Decodes the first frame. It does not apply color profiles. */
-  decode(bytes: Uint8Array, options: DecodeOptions = {}): Pixels {
-    let { limit = 32_000_000, scale = 1, orient = true } = options;
-    check("limit", limit, 1, 67_108_864);
-    if (![1, 0.5, 0.25, 0.125].includes(scale))
-      throw new RangeError(`Invalid scale: ${scale}`);
-    let [head, data] = this.#run(bytes, (wasm, pointer, length) =>
-      wasm.decode(pointer, length, limit, scale * 8, orient ? 1 : 0),
-    );
-    let { width, height } = info(head);
-    return { width, height, data: new Uint8ClampedArray(data.buffer) };
+  /**
+   * Turns one file into another. The pixels never leave Wasm, so this needs
+   * less memory than `decode`, `resize` and an encoder in turn.
+   */
+  convert(bytes: Uint8Array, options: ConvertOptions): Bytes {
+    let { limit = LIMIT, orient = true, filter = "lanczos" } = options;
+    let { width, height } = options;
+    checkLimit(limit);
+    let side = options.to === "webp" ? WEBP_SIDE : 0xffff;
+    if (width !== undefined) check("width", width, 1, side);
+    if (height !== undefined) check("height", height, 1, side);
+    let [quality, chroma] =
+      options.to === "jpeg"
+        ? jpegInput(options)
+        : [options.to === "webp" ? webpInput(options) : 0, 0];
+    return run(this.#engine, bytes, (wasm, ...input) =>
+      wasm.convert(
+        ...input,
+        limit,
+        orient ? 1 : 0,
+        width ?? 0,
+        height ?? 0,
+        FILTERS[filter],
+        FORMATS.indexOf(options.to),
+        quality,
+        chroma,
+      ),
+    )[0];
+  }
+
+  /**
+   * Decodes the first frame. It does not apply color profiles. Only a JPEG
+   * reads `scale`.
+   */
+  decode(bytes: Uint8Array, options?: JpegDecodeOptions): Pixels {
+    return decode(this.#engine, bytes, options);
   }
 
   resize(pixels: Pixels, options: ResizeOptions): Pixels {
-    let { filter = "lanczos" } = options;
-    let ratio = pixels.height / pixels.width;
-    let width =
-      options.width ??
-      Math.max(1, Math.round((options.height ?? pixels.height) / ratio));
-    let height = options.height ?? Math.max(1, Math.round(width * ratio));
-    check("width", width, 1, 0xffff);
-    check("height", height, 1, 0xffff);
-    let [data] = this.#encode(pixels, (wasm, ...input) =>
-      wasm.resize(...input, width, height, FILTERS[filter]),
-    );
-    return { width, height, data: new Uint8ClampedArray(data.buffer) };
+    return resize(this.#engine, pixels, options);
   }
 
   /** Writes a baseline JPEG. Alpha is dropped. */
-  jpeg(pixels: Pixels, options: JpegOptions = {}): Bytes {
-    let { quality = 80, chroma = "4:2:0" } = options;
-    check("quality", quality, 1, 100);
-    return this.#encode(pixels, (wasm, ...input) =>
-      wasm.jpeg(...input, quality, chroma === "4:2:0" ? 420 : 444),
-    )[0];
+  jpeg(pixels: Pixels, options?: JpegOptions): Bytes {
+    return jpeg(this.#engine, pixels, options);
   }
 
+  /** Writes RGB8 when every pixel is opaque, and RGBA8 otherwise. */
   png(pixels: Pixels): Bytes {
-    return this.#encode(pixels, (wasm, ...input) => wasm.png(...input))[0];
+    return png(this.#engine, pixels);
   }
 
   /** Writes a WebP of up to 16,383 pixels per side. Alpha is always exact. */
-  webp(pixels: Pixels, options: WebpOptions = {}): Bytes {
-    let { quality = 80, lossless = false } = options;
-    check("quality", quality, 0, 100);
-    return this.#encode(pixels, (wasm, ...input) =>
-      wasm.webp(...input, lossless ? 101 : quality),
-    )[0];
+  webp(pixels: Pixels, options?: WebpOptions): Bytes {
+    return webp(this.#engine, pixels, options);
   }
-
-  #encode(
-    { width, height, data }: Pixels,
-    call: (wasm: Exports, ...input: Parameters<Encode>) => number,
-  ) {
-    check("width", width, 1, 0xffffff);
-    check("height", height, 1, 0xffffff);
-    if (data.length !== width * height * 4)
-      throw new RangeError(
-        `Expected ${width * height * 4} bytes of pixels, not ${data.length}`,
-      );
-    return this.#run(data, (wasm, pointer, length) =>
-      call(wasm, pointer, length, width, height),
-    );
-  }
-
-  #run(
-    input: Uint8Array | Uint8ClampedArray,
-    call: (wasm: Exports, pointer: number, length: number) => number,
-  ) {
-    let { code, output } = this.#engine.run(input, call);
-    if (code < 0) throw new ImageError(CODES[-code - 1]);
-    return output;
-  }
-}
-
-function info(head: Bytes): Info {
-  let view = new DataView(head.buffer);
-  return {
-    width: view.getUint32(0, true),
-    height: view.getUint32(4, true),
-    format: FORMATS[head[8]],
-    channels: head[9],
-    alpha: head[10] === 1,
-    orientation: head[11],
-  };
-}
-
-function check(name: string, value: number, min: number, max: number) {
-  if (!Number.isInteger(value) || value < min || value > max)
-    throw new RangeError(`Invalid ${name}: ${value}`);
 }

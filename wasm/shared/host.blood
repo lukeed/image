@@ -1,0 +1,73 @@
+namespace shared
+
+pub extern service Host {
+    fn emit(data: [u8]) = "emit"
+}
+
+/// Accepts any size. A header has no pixels to limit.
+pub const ANY: image.Caps = image.Caps { max_pixels: 0xffff_ffff }
+
+/// Passes a file or its pixels to `emit`. Returns 0, or a negative fault.
+pub fn send(result: Result<Vec<u8>, image.Error>) -> i32 needs { Host } {
+    match result {
+        .Ok(out) => {
+            Host.emit(out)
+            0
+        }
+        .Err(e) => fault(e)
+    }
+}
+
+/// Passes the head of `src` to `emit`.
+pub fn describe(src: [u8], result: Result<image.Header, image.Error>) -> i32 needs { Host } {
+    match result {
+        .Ok(head) => {
+            Host.emit(write(head, orientation(src, head.format)))
+            0
+        }
+        .Err(e) => fault(e)
+    }
+}
+
+/// Passes the head of `src` to `emit`, then its pixels.
+pub fn show(src: [u8], result: Result<image.Header, image.Error>, move pixels: Vec<u8>, orient: bool) -> i32 needs { Host } {
+    match result {
+        .Ok(head) => {
+            let turn = if orient { orientation(src, head.format) } else { 1 }
+            Host.emit(write(head, turn))
+            if turn == 1 { Host.emit(pixels) } else { Host.emit(upright(pixels, head.w.to_u64(), head.h.to_u64(), turn)) }
+            0
+        }
+        .Err(e) => fault(e)
+    }
+}
+
+/// Twelve bytes: the upright width and height, format, source channels, an alpha flag and the
+/// EXIF orientation.
+fn write(head: image.Header, turn: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push32(mut out, if turn >= 5 { head.h } else { head.w })
+    push32(mut out, if turn >= 5 { head.w } else { head.h })
+    let format: u8 = match head.format {
+        .Png => 0
+        .Jpeg => 1
+        .Gif => 2
+        .Webp => 3
+        .Bmp => 4
+        .Qoi => 5
+        .Ppm => 6
+    }
+    out.push(format)
+    out.push(head.channels)
+    out.push(if head.has_alpha { 1 } else { 0 })
+    out.push(turn)
+    out
+}
+
+fn fault(e: image.Error) -> i32 {
+    match e {
+        .Malformed => -1
+        .Unsupported => -2
+        .PixelLimit { w: _, h: _ } => -3
+    }
+}

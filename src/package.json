@@ -11,11 +11,43 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
-    "./package.json": "./package.json",
+    "./jpeg": {
+      "types": "./jpeg.d.ts",
+      "default": "./jpeg.js"
+    },
+    "./png": {
+      "types": "./png.d.ts",
+      "default": "./png.js"
+    },
+    "./webp": {
+      "types": "./webp.d.ts",
+      "default": "./webp.js"
+    },
+    "./resize": {
+      "types": "./resize.d.ts",
+      "default": "./resize.js"
+    },
     "./image.wasm": {
       "types": "./wasm.d.ts",
       "default": "./image.wasm"
-    }
+    },
+    "./jpeg.wasm": {
+      "types": "./wasm.d.ts",
+      "default": "./jpeg.wasm"
+    },
+    "./png.wasm": {
+      "types": "./wasm.d.ts",
+      "default": "./png.wasm"
+    },
+    "./webp.wasm": {
+      "types": "./wasm.d.ts",
+      "default": "./webp.wasm"
+    },
+    "./resize.wasm": {
+      "types": "./wasm.d.ts",
+      "default": "./resize.wasm"
+    },
+    "./package.json": "./package.json"
   },
   "imports": {
     "#image": {
@@ -24,6 +56,34 @@
       "deno": "./image.node.js",
       "node": "./image.node.js",
       "default": "./image.fetch.js"
+    },
+    "#jpeg": {
+      "workerd": "./jpeg.source.js",
+      "bun": "./jpeg.file.js",
+      "deno": "./jpeg.node.js",
+      "node": "./jpeg.node.js",
+      "default": "./jpeg.fetch.js"
+    },
+    "#png": {
+      "workerd": "./png.source.js",
+      "bun": "./png.file.js",
+      "deno": "./png.node.js",
+      "node": "./png.node.js",
+      "default": "./png.fetch.js"
+    },
+    "#webp": {
+      "workerd": "./webp.source.js",
+      "bun": "./webp.file.js",
+      "deno": "./webp.node.js",
+      "node": "./webp.node.js",
+      "default": "./webp.fetch.js"
+    },
+    "#resize": {
+      "workerd": "./resize.source.js",
+      "bun": "./resize.file.js",
+      "deno": "./resize.node.js",
+      "node": "./resize.node.js",
+      "default": "./resize.fetch.js"
     }
   }
 }

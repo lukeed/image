@@ -1,0 +1,51 @@
+namespace image
+
+// One format at a time, so that a build can leave out the rest.
+
+priv fn is_png(bytes: [u8]) -> bool { bytes.len() >= 4 && std.bytes.load_u32_be(bytes, 0) == 0x8950_4e47 }
+
+pub fn jpeg_inspect(bytes: [u8], caps: Caps) -> Header fails { Error } {
+    if !is_jpeg(bytes) { fail Error.Unsupported }
+    jpeg.inspect_header(bytes, caps)?
+}
+
+pub fn png_inspect(bytes: [u8], caps: Caps) -> Header fails { Error } {
+    if !is_png(bytes) { fail Error.Unsupported }
+    png_source(bytes, caps)?.header
+}
+
+pub fn webp_inspect(bytes: [u8], caps: Caps) -> Header fails { Error } {
+    if !is_webp(bytes) { fail Error.Unsupported }
+    webp_source(bytes, caps)?.header
+}
+
+/// Appends the pixels to `out`. The size in the header is after `options.scale`.
+pub fn jpeg_append(bytes: [u8], caps: Caps, options: JpegOptions, mut out: Vec<u8>) -> Header fails { Error } {
+    if !is_jpeg(bytes) { fail Error.Unsupported }
+    let (header, frame) = jpeg.read_frame(bytes, caps)?
+    let (w, h) = jpeg.decode_frame_into(bytes, header, move frame, caps, options, mut out)?
+    Header { w, h, ..header }
+}
+
+pub fn png_append(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { Error } {
+    if !is_png(bytes) { fail Error.Unsupported }
+    let source = png_source(bytes, caps)?
+    let header = source.header
+    let _ = pixel_bytes(header.w, header.h, caps.max_pixels)?
+    let .Png(frame) = move source.raster else { fail Error.Malformed }
+    png_decode_frame_into(bytes, header, frame, caps, .Libpng, mut out)?
+    header
+}
+
+pub fn webp_append(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { Error } {
+    if !is_webp(bytes) { fail Error.Unsupported }
+    let source = webp_source(bytes, caps)?
+    let header = source.header
+    let _ = pixel_bytes(header.w, header.h, caps.max_pixels)?
+    match move source.raster {
+        .Vp8(frame) => vp8_decode_into(bytes, header, frame, .Fancy, mut out)?
+        .Vp8L(frame) => webp_lossless_into(bytes, header, frame, mut out)?
+        _ => fail Error.Malformed
+    }
+    header
+}

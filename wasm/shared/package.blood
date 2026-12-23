@@ -1,0 +1,9 @@
+/// The code that every build uses.
+Package {
+    name: "shared"
+    version: "0.0.0"
+    deps: [
+        Dep { name: "image", source: .Path { path: "../../vendor/image" } },
+        Dep { name: "vp8", source: .Path { path: "../vp8" } },
+    ]
+}

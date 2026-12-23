@@ -1,22 +1,13 @@
-namespace pixels
-
-/// Encodes RGBA pixels as WebP and passes the file to `emit`. Quality 101 is lossless.
-@export("webp")
-pub fn webp(src: [u8], w: u32, h: u32, quality: u32) -> i32 needs { Host } {
-    let result = try encode_webp(src, w, h, quality)
-    match result {
-        .Ok(out) => {
-            Host.emit(out)
-            0
-        }
-        .Err(e) => fault(e)
-    }
-}
+namespace shared
 
 const WEBP_SIDE: u32 = 16383
 
-fn encode_webp(src: [u8], w: u32, h: u32, quality: u32) -> Vec<u8> fails { image.Error } {
-    if quality > 100 { return image.webp_encode(image.Image { w, h, pixels: src.to_vec() })? }
+/// Quality 101 is lossless.
+pub fn webp(source: view image.Image, quality: u32) -> Vec<u8> fails { image.Error } {
+    if quality > 100 { return image.webp_encode(source)? }
+    let w = source.w
+    let h = source.h
+    let src = source.pixels.view_of()
     if w == 0 || h == 0 || src.len() != w.to_u64() * h.to_u64() * 4 { fail .Malformed }
     if w > WEBP_SIDE || h > WEBP_SIDE { fail .Unsupported }
     let opaque = is_opaque(src)

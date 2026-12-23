@@ -1,11 +1,15 @@
-export { Image, ImageError } from "./image.js";
+export { ImageError } from "./common.js";
+export { Image } from "./image.js";
 export type {
   DecodeOptions,
   Filter,
   Format,
   Info,
+  JpegDecodeOptions,
   JpegOptions,
   Pixels,
   Reason,
   ResizeOptions,
-} from "./image.js";
+  WebpOptions,
+} from "./common.js";
+export type { ConvertOptions } from "./image.js";

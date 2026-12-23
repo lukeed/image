@@ -1,7 +1,7 @@
-namespace pixels
+namespace shared
 
 /// The EXIF orientation of a JPEG, PNG or WebP file, from 1 to 8. It is 1 when absent or damaged.
-fn orientation(src: [u8], format: image.Format) -> u8 {
+pub fn orientation(src: [u8], format: image.Format) -> u8 {
     match format {
         .Jpeg => jpeg_orientation(src)
         .Png => png_orientation(src)
@@ -86,7 +86,7 @@ fn short(data: [u8], at: u64, little: bool) -> u32 {
 
 /// Turns RGBA pixels upright. An orientation of 5 or more swaps the width and height.
 @overflow(wrap)
-fn upright(src: [u8], w: u64, h: u64, turn: u8) -> Vec<u8> {
+pub fn upright(src: [u8], w: u64, h: u64, turn: u8) -> Vec<u8> {
     let out: Vec<u8> = Vec.filled(src.len(), 0)
     let dst = out.view_of_mut()
     let wide = if turn >= 5 { h } else { w }

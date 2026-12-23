@@ -1,0 +1,18 @@
+namespace webp_build
+
+@export("inspect")
+pub fn inspect(src: [u8]) -> i32 needs { shared.Host } {
+    shared.describe(src, try image.webp_inspect(src, shared.ANY))
+}
+
+@export("decode")
+pub fn decode(src: [u8], pixels: u32, _scale: u32, orient: bool) -> i32 needs { shared.Host } {
+    let out: Vec<u8> = []
+    let result = try image.webp_append(src, image.Caps { max_pixels: pixels.to_u64() }, mut out)
+    shared.show(src, result, move out, orient)
+}
+
+@export("webp")
+pub fn webp(src: [u8], w: u32, h: u32, quality: u32) -> i32 needs { shared.Host } {
+    shared.send(try shared.webp(shared.load(src, w, h), quality))
+}

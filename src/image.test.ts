@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 
 import { Image, ImageError } from "../dist/index.js";
+import { Jpeg } from "../dist/jpeg.js";
+import { Png } from "../dist/png.js";
+import { Resizer } from "../dist/resize.js";
+import { Webp } from "../dist/webp.js";
 
 import type { Pixels } from "../dist/index.js";
 
@@ -14,6 +18,25 @@ function picture(width: number, height: number, alpha = false): Pixels {
         [x * 3, y * 5, (x * y) >> 3, alpha ? (x + y) * 4 : 255],
         (y * width + x) * 4,
       );
+  return { width, height, data };
+}
+
+/** The mean difference of the color channels. */
+function drift(a: Pixels, b: Pixels) {
+  expect([a.width, a.height]).toEqual([b.width, b.height]);
+  let total = 0;
+  for (let n = 0; n < a.data.length; n++)
+    if (n % 4 < 3) total += Math.abs(a.data[n] - b.data[n]);
+  return total / (a.width * a.height * 3);
+}
+
+function smooth(width: number, height: number): Pixels {
+  let data = new Uint8ClampedArray(width * height * 4);
+  for (let n = 0; n < width * height; n++) {
+    let x = (n % width) / width;
+    let y = Math.floor(n / width) / height;
+    data.set([x * 255, y * 255, 255 - x * y * 255, 255], n * 4);
+  }
   return { width, height, data };
 }
 
@@ -37,7 +60,9 @@ for (let [width, height] of [
     test(`lossless ${width}x${height}${alpha ? " with alpha" : ""}`, () => {
       let source = picture(width, height, alpha);
       expect(image.decode(image.png(source))).toEqual(source);
-      expect(image.decode(image.webp(source))).toEqual(source);
+      expect(image.decode(image.webp(source, { lossless: true }))).toEqual(
+        source,
+      );
     });
 
 test("jpeg", () => {
@@ -61,6 +86,124 @@ test("jpeg", () => {
   }
   let low = image.jpeg(source, { quality: 20 });
   expect(low.length).toBeLessThan(image.jpeg(source).length);
+});
+
+test("lossy webp", () => {
+  for (let [width, height] of [
+    [1, 1],
+    [15, 17],
+    [200, 120],
+  ]) {
+    let source = smooth(width, height);
+    let bytes = image.webp(source, { quality: 90 });
+    expect(image.inspect(bytes)).toMatchObject({
+      width,
+      height,
+      format: "webp",
+      alpha: false,
+    });
+    expect(drift(image.decode(bytes), source)).toBeLessThan(4);
+  }
+  let source = smooth(200, 120);
+  let sizes = [0, 30, 60, 90, 100].map(
+    (quality) => image.webp(source, { quality }).length,
+  );
+  expect(sizes).toEqual([...sizes].sort((a, b) => a - b));
+  expect(image.webp(source)).toEqual(image.webp(source, { quality: 80 }));
+});
+
+test("lossy webp keeps alpha exact", () => {
+  let source = picture(61, 47, true);
+  let bytes = image.webp(source, { quality: 10 });
+  expect(image.inspect(bytes).alpha).toBe(true);
+  let { data } = image.decode(bytes);
+  for (let n = 3; n < data.length; n += 4) expect(data[n]).toBe(source.data[n]);
+});
+
+test("convert", () => {
+  let source = smooth(400, 300);
+  let bytes = image.png(source);
+  expect(image.convert(bytes, { to: "png" })).toEqual(bytes);
+  expect(image.convert(bytes, { to: "jpeg", quality: 70 })).toEqual(
+    image.jpeg(source, { quality: 70 }),
+  );
+  expect(image.convert(bytes, { to: "webp" })).toEqual(image.webp(source));
+  let small = image.resize(source, { width: 130, filter: "bicubic" });
+  expect(
+    image.convert(bytes, {
+      to: "webp",
+      lossless: true,
+      width: 130,
+      filter: "bicubic",
+    }),
+  ).toEqual(image.webp(small, { lossless: true }));
+  let size = (options: { width?: number; height?: number }) => {
+    let info = image.inspect(image.convert(bytes, { to: "png", ...options }));
+    return [info.width, info.height];
+  };
+  expect(size({ width: 100 })).toEqual([100, 75]);
+  expect(size({ height: 100 })).toEqual([133, 100]);
+  expect(size({ width: 9, height: 50 })).toEqual([9, 50]);
+  expect(size({ width: 1000 })).toEqual([1000, 750]);
+  expect(reason(() => image.convert(bytes, { to: "png", limit: 99 }))).toBe(
+    "limit",
+  );
+  expect(() => image.convert(bytes, { to: "jpeg", quality: 0 })).toThrow(
+    RangeError,
+  );
+});
+
+test("convert a jpeg at a smaller scale", () => {
+  let source = smooth(800, 600);
+  let bytes = image.jpeg(source, { quality: 95 });
+  let output = image.decode(image.convert(bytes, { to: "png", width: 90 }));
+  expect(drift(output, image.resize(source, { width: 90 }))).toBeLessThan(2);
+});
+
+test("convert turns a photo upright", () => {
+  let bytes = EXIF.jpeg(smooth(96, 64), tiff(6, true));
+  let upright = image.resize(image.decode(bytes), { width: 32 });
+  let output = image.decode(image.convert(bytes, { to: "png", width: 32 }));
+  expect(drift(output, upright)).toBeLessThan(1);
+  let raw = image.convert(bytes, { to: "png", orient: false });
+  expect(image.inspect(raw)).toMatchObject({ width: 96, height: 64 });
+});
+
+test("the small builds match the full one", async () => {
+  let source = picture(90, 70, true);
+  let jpeg = await Jpeg.init();
+  let png = await Png.init();
+  let webp = await Webp.init();
+  let resizer = await Resizer.init();
+  let options = { quality: 60, chroma: "4:4:4" } as const;
+
+  expect(jpeg.encode(source, options)).toEqual(image.jpeg(source, options));
+  expect(png.encode(source)).toEqual(image.png(source));
+  expect(webp.encode(source, options)).toEqual(image.webp(source, options));
+  expect(webp.encode(source, { lossless: true })).toEqual(
+    image.webp(source, { lossless: true }),
+  );
+  expect(resizer.resize(source, { width: 31 })).toEqual(
+    image.resize(source, { width: 31 }),
+  );
+
+  let files = {
+    jpeg: EXIF.jpeg(source, tiff(6, true)),
+    png: EXIF.png(source, tiff(3, false)),
+    webp: image.webp(source),
+  };
+  for (let [name, codec] of Object.entries({ jpeg, png, webp }))
+    for (let [format, bytes] of Object.entries(files))
+      if (name === format) {
+        expect(codec.inspect(bytes)).toEqual(image.inspect(bytes));
+        expect(codec.decode(bytes)).toEqual(image.decode(bytes));
+      } else {
+        expect(reason(() => codec.inspect(bytes))).toBe("unsupported");
+        expect(reason(() => codec.decode(bytes))).toBe("unsupported");
+      }
+  expect(jpeg.decode(files.jpeg, { scale: 0.5 })).toEqual(
+    image.decode(files.jpeg, { scale: 0.5 }),
+  );
 });
 
 test("jpeg scale", () => {
@@ -146,7 +289,7 @@ const EXIF = {
     return join(bytes.subarray(0, 33), block, bytes.subarray(33));
   },
   webp(source: Pixels, exif: Uint8Array) {
-    let bytes = image.webp(source);
+    let bytes = image.webp(source, { lossless: true });
     let size = new Uint8Array(10);
     size.set([8, 0, 0, 0, source.width - 1, 0, 0, source.height - 1]);
     let body = join(
