@@ -1,0 +1,198 @@
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+
+import { WASM } from "../js/codecs";
+import { TARGETS } from "../js/quality";
+
+import type { Result } from "./run";
+
+const ROOT = join(import.meta.dir, "..");
+const NAME = "@lukeed/image";
+const SETS: Record<string, string[]> = {
+  Decode: [
+    "decode jpeg",
+    "decode jpeg 16 MP",
+    "decode jpeg 16 MP progressive",
+    "decode png",
+    "decode png screenshot",
+    "decode webp lossy",
+    "decode webp lossless",
+  ],
+  Encode: [
+    "encode jpeg",
+    "encode jpeg 16 MP",
+    "encode png",
+    "encode png screenshot",
+    "encode webp lossless",
+    "encode webp lossless screenshot",
+  ],
+  "Resize and thumbnail": [
+    "resize 16 MP to 1600",
+    "resize 16 MP to 320",
+    "thumbnail",
+  ],
+};
+
+let { machine, load, versions, quality, runs }: Result = await Bun.file(
+  join(ROOT, "out/results.json"),
+).json();
+
+let lines = [
+  "# Results",
+  "",
+  "Made by `bun run all`. Don't edit this file. The [readme](readme.md) explains the tasks.",
+  "",
+  `- ${machine}`,
+  `- Load average: ${load.map((value) => value.toFixed(1)).join(" at the start, ")} at the end`,
+  `- ${Object.entries(versions)
+    .map((pair) => pair.join(" "))
+    .join(", ")}`,
+  "",
+  "Times are medians, and lower is better.",
+];
+
+for (let [name, rows] of Object.entries(runs)) {
+  lines.push("", `## ${name}`);
+  for (let [title, tasks] of Object.entries(SETS))
+    lines.push(
+      "",
+      `### ${title}`,
+      "",
+      ...grid(
+        rows,
+        tasks,
+        title === "Decode" || title === "Encode",
+        (row) => `${row.ms.toFixed(1)} ms`,
+      ),
+    );
+}
+
+lines.push(
+  "",
+  "## Lossless output size",
+  "",
+  ...grid(
+    runs.Chromium.concat(
+      runs.Node.filter((row) => /^(pngjs|sharp)/.test(row.library)),
+    ),
+    SETS.Encode.filter((task) => !task.includes("jpeg")),
+    true,
+    (row) => `${(row.bytes / 1000).toFixed(0)} kB`,
+  ),
+  "",
+  "## JPEG size at the same quality",
+  "",
+  "All six Kodak photos together, at the same mean SSIM.",
+  "",
+  ...table(
+    ["Library", ...TARGETS.map((target) => `SSIM ${target}`)],
+    quality.jpeg.map(({ library, bytes }) => [
+      library,
+      ...bytes.map((value) =>
+        value ? `${(value / 1000).toFixed(0)} kB` : "—",
+      ),
+    ]),
+  ),
+  "",
+  "## Resize accuracy",
+  "",
+  "PSNR against an exact Lanczos3 in 64-bit floats. Higher is better.",
+  "",
+  ...table(
+    ["Library", "Photo", "Photo with alpha"],
+    quality.resize.map((row) => [
+      row.library,
+      `${row.opaque.toFixed(1)} dB`,
+      `${row.alpha.toFixed(1)} dB`,
+    ]),
+  ),
+  "",
+  "## Decode accuracy",
+  "",
+  "The lowest PSNR against sharp, which uses libjpeg-turbo and libwebp.",
+  "",
+  ...table(
+    ["Library", "JPEG", "PNG", "WebP lossy"],
+    quality.decode.map((row) => [
+      row.library,
+      ...[row.jpeg, row.png, row.webp].map((value) =>
+        value ? (value === 99 ? "identical" : `${value.toFixed(1)} dB`) : "—",
+      ),
+    ]),
+  ),
+  "",
+  "## Wasm size",
+  "",
+  ...(await sizes()),
+);
+await Bun.write(join(ROOT, "results.md"), `${lines.join("\n")}\n`);
+
+type Row = Result["runs"][string][number];
+
+function grid(
+  rows: Row[],
+  tasks: string[],
+  trim: boolean,
+  cell: (row: Row) => string,
+): string[] {
+  let names = [...new Set(rows.map((row) => row.library))];
+  return table(
+    ["Library", ...tasks.map((task) => (trim ? task.slice(7) : task))],
+    names
+      .map((name) => [
+        name,
+        ...tasks.map((task) => {
+          let row = rows.find(
+            (row) => row.library === name && row.task === task,
+          );
+          return row ? cell(row) : "—";
+        }),
+      ])
+      .filter((cells) => cells.slice(1).some((value) => value !== "—")),
+  );
+}
+
+function table(head: string[], rows: string[][]): string[] {
+  return [
+    `| ${head.join(" | ")} |`,
+    `| --- |${" ---: |".repeat(head.length - 1)}`,
+    ...rows.map((cells) => {
+      let bold = cells[0] === NAME;
+      return `| ${cells.map((cell) => (bold ? `**${cell}**` : cell)).join(" | ")} |`;
+    }),
+  ];
+}
+
+async function sizes(): Promise<string[]> {
+  let size = async (...names: (keyof typeof WASM)[]) => {
+    let [raw, zipped] = [0, 0];
+    for (let name of names) {
+      let data = await Bun.file(join(ROOT, `out/js/${name}.wasm`)).bytes();
+      raw += data.length;
+      zipped += gzipSync(data, { level: 9 }).length;
+    }
+    return [raw, zipped].map((value) => `${(value / 1000).toFixed(0)} kB`);
+  };
+  return table(
+    ["Library", "Raw", "Gzip"],
+    [
+      [NAME, ...(await size("image"))],
+      [
+        "@jsquash/* (all)",
+        ...(await size(
+          "jpegDecode",
+          "jpegEncode",
+          "png",
+          "resize",
+          "webpDecode",
+          "webpEncode",
+        )),
+      ],
+      [
+        "@jsquash/* (JPEG and resize)",
+        ...(await size("jpegDecode", "jpegEncode", "resize")),
+      ],
+      ["@cf-wasm/photon", ...(await size("photon"))],
+    ],
+  );
+}

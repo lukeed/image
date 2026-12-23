@@ -23,6 +23,6 @@
     "upng-js": "2.1.0"
   },
   "devDependencies": {
-    "playwright-core": "1.66.1"
+    "playwright-core": "1.63.0"
   }
 }
