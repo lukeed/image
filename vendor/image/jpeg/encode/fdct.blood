@@ -40,6 +40,13 @@ priv fn narrow_pair_i32x8(lo: simd<i32, 8>, hi: simd<i32, 8>) -> simd<i16, 16> {
 }
 
 @inline(always)
+priv fn u32x4_of(v: simd<i16, 8>) -> [u32; 4] {
+    let bytes = [0u8; 16]
+    std.simd.i16x8.store(v, mut bytes, 0)
+    std.simd.u32x4.load(bytes, 0).to_array()
+}
+
+@inline(always)
 @overflow(wrap)
 priv fn tr16_lo1(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
     let a = x.to_array(); let b = y.to_array()
@@ -56,29 +63,37 @@ priv fn tr16_hi1(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
 @inline(always)
 @overflow(wrap)
 priv fn tr16_lo2(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
-    std.simd.i16x8.from_array([a[0], a[1], b[0], b[1], a[2], a[3], b[2], b[3]])
+    let a = u32x4_of(x); let b = u32x4_of(y)
+    let bytes = [0u8; 16]
+    std.simd.u32x4.store(std.simd.u32x4.from_array([a[0], b[0], a[1], b[1]]), mut bytes, 0)
+    std.simd.i16x8.load(bytes, 0)
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn tr16_hi2(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
-    std.simd.i16x8.from_array([a[4], a[5], b[4], b[5], a[6], a[7], b[6], b[7]])
+    let a = u32x4_of(x); let b = u32x4_of(y)
+    let bytes = [0u8; 16]
+    std.simd.u32x4.store(std.simd.u32x4.from_array([a[2], b[2], a[3], b[3]]), mut bytes, 0)
+    std.simd.i16x8.load(bytes, 0)
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn tr16_lo3(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
-    std.simd.i16x8.from_array([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]])
+    let a = u32x4_of(x); let b = u32x4_of(y)
+    let bytes = [0u8; 16]
+    std.simd.u32x4.store(std.simd.u32x4.from_array([a[0], a[1], b[0], b[1]]), mut bytes, 0)
+    std.simd.i16x8.load(bytes, 0)
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn tr16_hi3(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
-    std.simd.i16x8.from_array([a[4], a[5], a[6], a[7], b[4], b[5], b[6], b[7]])
+    let a = u32x4_of(x); let b = u32x4_of(y)
+    let bytes = [0u8; 16]
+    std.simd.u32x4.store(std.simd.u32x4.from_array([a[2], a[3], b[2], b[3]]), mut bytes, 0)
+    std.simd.i16x8.load(bytes, 0)
 }
 
 @inline(always)
@@ -111,25 +126,17 @@ priv fn concat_i16x8(lo: simd<i16, 8>, hi: simd<i16, 8>) -> simd<i16, 16> {
 @inline(always)
 @overflow(wrap)
 pub fn mulhi_u16x16(a: simd<i16, 16>, b: simd<u16, 16>) -> simd<i16, 16> {
-    let x = a.to_array(); let y = b.to_array()
-    std.simd.i16x16.from_array([
-        ((x[0].to_u16().to_u32() * y[0].to_u32()) >> 16).to_i16(),
-        ((x[1].to_u16().to_u32() * y[1].to_u32()) >> 16).to_i16(),
-        ((x[2].to_u16().to_u32() * y[2].to_u32()) >> 16).to_i16(),
-        ((x[3].to_u16().to_u32() * y[3].to_u32()) >> 16).to_i16(),
-        ((x[4].to_u16().to_u32() * y[4].to_u32()) >> 16).to_i16(),
-        ((x[5].to_u16().to_u32() * y[5].to_u32()) >> 16).to_i16(),
-        ((x[6].to_u16().to_u32() * y[6].to_u32()) >> 16).to_i16(),
-        ((x[7].to_u16().to_u32() * y[7].to_u32()) >> 16).to_i16(),
-        ((x[8].to_u16().to_u32() * y[8].to_u32()) >> 16).to_i16(),
-        ((x[9].to_u16().to_u32() * y[9].to_u32()) >> 16).to_i16(),
-        ((x[10].to_u16().to_u32() * y[10].to_u32()) >> 16).to_i16(),
-        ((x[11].to_u16().to_u32() * y[11].to_u32()) >> 16).to_i16(),
-        ((x[12].to_u16().to_u32() * y[12].to_u32()) >> 16).to_i16(),
-        ((x[13].to_u16().to_u32() * y[13].to_u32()) >> 16).to_i16(),
-        ((x[14].to_u16().to_u32() * y[14].to_u32()) >> 16).to_i16(),
-        ((x[15].to_u16().to_u32() * y[15].to_u32()) >> 16).to_i16(),
-    ])
+    let bytes = [0u8; 32]
+    std.simd.i16x16.store(a, mut bytes, 0)
+    let x = std.simd.u32x8.load(bytes, 0)
+    std.simd.u16x16.store(b, mut bytes, 0)
+    let y = std.simd.u32x8.load(bytes, 0)
+    let low = std.simd.u32x8.splat(0xffff)
+    let half = std.simd.u32x8.splat(16)
+    let even = ((x & low) * (y & low)) >> half
+    let odd = ((x >> half) * (y >> half)) & std.simd.u32x8.splat(0xffff_0000)
+    std.simd.u32x8.store(even | odd, mut bytes, 0)
+    std.simd.i16x16.load(bytes, 0)
 }
 
 /// Eight independent IJG forward transforms via exact `i16x16.madd` (`vpmaddwd`).
@@ -270,27 +277,9 @@ pub fn init_ac_positions(mut positions: [u64; 2048]) {
     }
 }
 
-/// In-lane AVX2 32-lane zero bitmask over non-negative `i16` (`vpackuswb`).
-/// Returns bytes in `[lo[0..8], hi[0..8], lo[8..16], hi[8..16]]` order.
+/// One bit for each zero lane.
 @inline(always)
-@overflow(wrap)
-priv fn zero_mask32(lo: simd<i16, 16>, hi: simd<i16, 16>) -> u64 {
-    let zero = std.simd.i16x16.splat(0i16)
-    let c255 = std.simd.i16x16.splat(255i16)
-    let a = std.simd.i16x16.min(std.simd.i16x16.max(lo, zero), c255).to_array()
-    let b = std.simd.i16x16.min(std.simd.i16x16.max(hi, zero), c255).to_array()
-    let packed = std.simd.u8x32.from_array([
-        a[0].to_u8(), a[1].to_u8(), a[2].to_u8(), a[3].to_u8(),
-        a[4].to_u8(), a[5].to_u8(), a[6].to_u8(), a[7].to_u8(),
-        b[0].to_u8(), b[1].to_u8(), b[2].to_u8(), b[3].to_u8(),
-        b[4].to_u8(), b[5].to_u8(), b[6].to_u8(), b[7].to_u8(),
-        a[8].to_u8(), a[9].to_u8(), a[10].to_u8(), a[11].to_u8(),
-        a[12].to_u8(), a[13].to_u8(), a[14].to_u8(), a[15].to_u8(),
-        b[8].to_u8(), b[9].to_u8(), b[10].to_u8(), b[11].to_u8(),
-        b[12].to_u8(), b[13].to_u8(), b[14].to_u8(), b[15].to_u8(),
-    ])
-    std.simd.boolx32.bitmask(packed == std.simd.u8x32.splat(0u8)).to_u64()
-}
+priv fn zero_mask16(v: simd<i16, 16>) -> u64 { std.simd.boolx16.bitmask(v == std.simd.i16x16.splat(0i16)).to_u64() }
 
 @inline(always)
 @overflow(wrap)
@@ -313,20 +302,18 @@ priv fn quant_pair_mode(row: simd<i16, 16>, at: u64, mut out: [i16; 256], quant:
 @overflow(wrap)
 priv fn quantize_4pairs(p0: simd<i16, 16>, p1: simd<i16, 16>, p2: simd<i16, 16>, p3: simd<i16, 16>,
     mut out: [i16; 256], quant: view Quantizer, positions: view [u64; 2048], mask_low3: bool, mode: QuantMode) -> u64 {
-    let v0 = quant_pair_mode(p0, 0, mut out, quant, mask_low3, mode)
-    let v1 = quant_pair_mode(p1, 16, mut out, quant, mask_low3, mode)
-    let m0 = zero_mask32(v0, v1)
-    let v2 = quant_pair_mode(p2, 32, mut out, quant, mask_low3, mode)
-    let v3 = quant_pair_mode(p3, 48, mut out, quant, mask_low3, mode)
-    let m1 = zero_mask32(v2, v3)
+    let m0 = zero_mask16(quant_pair_mode(p0, 0, mut out, quant, mask_low3, mode))
+    let m1 = zero_mask16(quant_pair_mode(p1, 16, mut out, quant, mask_low3, mode))
+    let m2 = zero_mask16(quant_pair_mode(p2, 32, mut out, quant, mask_low3, mode))
+    let m3 = zero_mask16(quant_pair_mode(p3, 48, mut out, quant, mask_low3, mode))
     positions[m0 & 255]
-        | positions[512 + ((m0 >> 8) & 255)]
-        | positions[256 + ((m0 >> 16) & 255)]
-        | positions[768 + ((m0 >> 24) & 255)]
-        | positions[1024 + (m1 & 255)]
-        | positions[1536 + ((m1 >> 8) & 255)]
-        | positions[1280 + ((m1 >> 16) & 255)]
-        | positions[1792 + ((m1 >> 24) & 255)]
+        | positions[256 + ((m0 >> 8) & 255)]
+        | positions[512 + (m1 & 255)]
+        | positions[768 + ((m1 >> 8) & 255)]
+        | positions[1024 + (m2 & 255)]
+        | positions[1280 + ((m2 >> 8) & 255)]
+        | positions[1536 + (m3 & 255)]
+        | positions[1792 + ((m3 >> 8) & 255)]
 }
 
 @overflow(wrap)
