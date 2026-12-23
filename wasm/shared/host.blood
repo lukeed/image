@@ -5,7 +5,10 @@ pub extern service Host {
 }
 
 /// Accepts any size. A header has no pixels to limit.
-pub const ANY: image.Caps = image.Caps { max_pixels: 0xffff_ffff }
+pub const ANY: image.Caps = image.Caps { max_pixels: 0xffff_ffff, max_chunks: 0xffff_ffff }
+
+/// The input size already limits the number of chunks.
+pub fn caps(pixels: u32) -> image.Caps { image.Caps { max_pixels: pixels.to_u64(), ..ANY } }
 
 /// Passes a file or its pixels to `emit`. Returns 0, or a negative fault.
 pub fn send(result: Result<Vec<u8>, image.Error>) -> i32 needs { Host } {

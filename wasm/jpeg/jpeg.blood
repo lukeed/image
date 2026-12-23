@@ -8,7 +8,7 @@ pub fn inspect(src: [u8]) -> i32 needs { shared.Host } {
 @export("decode")
 pub fn decode(src: [u8], pixels: u32, scale: u32, orient: bool) -> i32 needs { shared.Host } {
     let out: Vec<u8> = []
-    let caps = image.Caps { max_pixels: pixels.to_u64() }
+    let caps = shared.caps(pixels)
     let result = try image.jpeg_append(src, caps, image.JpegOptions { scale }, mut out)
     shared.show(src, result, move out, orient)
 }
