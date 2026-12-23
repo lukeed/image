@@ -1,0 +1,5 @@
+/// A lossless WebP encoder.
+Package {
+    name: "vp8l"
+    version: "0.0.0"
+}

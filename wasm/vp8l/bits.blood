@@ -1,0 +1,30 @@
+namespace vp8l
+
+/// Writes bits from the lowest one up.
+struct Bits {
+    bytes: Vec<u8>,
+    value: u64,
+    used: u32,
+}
+
+fn Bits.new() -> Bits { Bits { bytes: [], value: 0, used: 0 } }
+
+@inline
+@overflow(wrap)
+fn Bits.put(mut b: Bits, value: u32, size: u32) {
+    b.value |= value.to_u64() << b.used.to_u64()
+    b.used += size
+    while b.used >= 8 {
+        b.bytes.push((b.value & 255).to_u8())
+        b.value >>= 8
+        b.used -= 8
+    }
+}
+
+/// Writes a prefix code. Its length is in the low 4 bits.
+@inline
+fn Bits.code(mut b: Bits, code: u32) { b.put(code >> 4, code & 15) }
+
+fn Bits.finish(mut b: Bits) {
+    if b.used > 0 { b.put(0, 8 - b.used) }
+}

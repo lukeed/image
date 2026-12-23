@@ -1,0 +1,155 @@
+namespace vp8l
+
+/// Builds length-limited prefix codes for `freq[from..from + size]` into the same range of `out`.
+/// A lone symbol keeps a length of 1. Returns how many symbols are in use, and the first two.
+@overflow(wrap)
+fn build(freq: [u32], from: u64, size: u64, limit: u32, mut out: [u32]) -> (u32, u32, u32) {
+    let leaves: Vec<u64> = []
+    let first: u32 = 0
+    let second: u32 = 0
+    for i in 0..size {
+        out[from + i] = 0
+        let weight = freq[from + i]
+        if weight == 0 { continue }
+        if leaves.len() == 0 { first = i.to_u32() } else if leaves.len() == 1 { second = i.to_u32() }
+        leaves.push((weight.to_u64() << 16) | i)
+    }
+    let count = leaves.len()
+    if count == 0 { return (0, 0, 0) }
+    if count == 1 {
+        out[from + first.to_u64()] = 1
+        return (1, first, 0)
+    }
+    leaves.sort()
+    let lengths: Vec<u32> = Vec.filled<u32>(size, 0)
+    let floor: u64 = 1
+    while true {
+        let weights: Vec<u64> = Vec.with_capacity<u64>(count * 2)
+        for leaf in leaves { weights.push(std.num.max(leaf >> 16, floor)) }
+        let parent: Vec<u32> = Vec.filled<u32>(count * 2, 0)
+        let leaf: u64 = 0
+        let node = count
+        while weights.len() < count * 2 - 1 {
+            let next = weights.len()
+            let sum: u64 = 0
+            for _ in 0..2 {
+                let pick = node
+                if leaf < count && (node >= next || weights[leaf] <= weights[node]) {
+                    pick = leaf
+                    leaf += 1
+                } else {
+                    node += 1
+                }
+                parent[pick] = next.to_u32()
+                sum += weights[pick]
+            }
+            weights.push(sum)
+        }
+        let depth: Vec<u32> = Vec.filled<u32>(count * 2, 0)
+        let longest: u32 = 0
+        let n = count * 2 - 2
+        while n > 0 {
+            n -= 1
+            depth[n] = depth[parent[n].to_u64()] + 1
+            if n < count {
+                lengths[leaves[n] & 0xffff] = depth[n]
+                longest = std.num.max(longest, depth[n])
+            }
+        }
+        if longest <= limit { break }
+        floor *= 2
+    }
+    let starts = [0u32; 17]
+    for n in lengths { if n > 0 { starts[n] += 1 } }
+    let code: u32 = 0
+    for n in 1..16u64 {
+        let here = starts[n]
+        starts[n] = code
+        code = (code + here) << 1
+    }
+    for i in 0..size {
+        let n = lengths[i]
+        if n == 0 { continue }
+        out[from + i] = (reverse(starts[n], n) << 4) | n
+        starts[n] += 1
+    }
+    (count.to_u32(), first, second)
+}
+
+@overflow(wrap)
+fn reverse(code: u32, size: u32) -> u32 {
+    let out: u32 = 0
+    for i in 0..size { out = (out << 1) | ((code >> i) & 1) }
+    out
+}
+
+const ORDER: [u64; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+/// Writes the code lengths of one tree, and leaves its codes in `out`.
+@overflow(wrap)
+fn write_tree(mut b: Bits, freq: [u32], from: u64, size: u64, mut out: [u32]) {
+    let (count, first, second) = build(freq, from, size, 15, mut out)
+    if count == 0 {
+        b.put(1, 4)
+        return
+    }
+    if count <= 2 && first < 256 && second < 256 {
+        b.put(1, 1)
+        b.put(count - 1, 1)
+        if first <= 1 {
+            b.put(0, 1)
+            b.put(first, 1)
+        } else {
+            b.put(1, 1)
+            b.put(first, 8)
+        }
+        if count == 2 { b.put(second, 8) } else { out[from + first.to_u64()] = 0 }
+        return
+    }
+    // Runs become (symbol, extra bits, extra size).
+    let tokens: Vec<(u32, u32, u32)> = []
+    let at: u64 = 0
+    while at < size {
+        let n = out[from + at] & 15
+        let run: u32 = 0
+        while at < size && out[from + at] & 15 == n {
+            at += 1
+            run += 1
+        }
+        if n != 0 {
+            tokens.push((n, 0, 0))
+            run -= 1
+        }
+        while run >= 3 {
+            if n != 0 {
+                let take = std.num.min(run, 6)
+                tokens.push((16, take - 3, 2))
+                run -= take
+            } else if run >= 11 {
+                let take = std.num.min(run, 138)
+                tokens.push((18, take - 11, 7))
+                run -= take
+            } else {
+                tokens.push((17, run - 3, 3))
+                run = 0
+            }
+        }
+        for _ in 0..run { tokens.push((n, 0, 0)) }
+    }
+    let counts = [0u32; 19]
+    for (symbol, _, _) in tokens { counts[symbol] += 1 }
+    let codes = [0u32; 19]
+    let (kinds, only, _) = build(counts, 0, 19, 7, mut codes)
+    let used: u64 = 4
+    for i in 0..19u64 { if codes[ORDER[i]] != 0 { used = std.num.max(used, i + 1) } }
+    b.put(0, 1)
+    b.put((used - 4).to_u32(), 4)
+    for i in 0..used { b.put(codes[ORDER[i]] & 15, 3) }
+    b.put(0, 1)
+    if kinds == 1 { codes[only] = 0 }
+    for (symbol, extra, width) in tokens {
+        b.code(codes[symbol])
+        b.put(extra, width)
+    }
+    if count == 1 { out[from + first.to_u64()] = 0 }
+}

@@ -1,0 +1,196 @@
+namespace vp8l
+
+const LONGEST: u64 = 4096
+const WINDOW: u64 = 1048456
+const NONE: u32 = 0xffff_ffff
+
+/// `length` pixels at `at` repeat the ones `distance` before.
+@derive(Copy)
+struct Copy {
+    at: u32,
+    length: u32,
+    distance: u32,
+}
+
+/// Short codes for distances to nearby pixels, by row above and column to the left plus 8.
+const NEARBY: [[u8; 16]; 8] = [
+    [96, 73, 55, 39, 23, 13, 5, 1, 255, 255, 255, 255, 255, 255, 255, 255],
+    [101, 78, 58, 42, 26, 16, 8, 2, 0, 3, 9, 17, 27, 43, 59, 79],
+    [102, 86, 62, 46, 32, 20, 10, 6, 4, 7, 11, 21, 33, 47, 63, 87],
+    [105, 90, 70, 52, 37, 28, 18, 14, 12, 15, 19, 29, 38, 53, 71, 91],
+    [110, 99, 82, 66, 48, 35, 30, 24, 22, 25, 31, 36, 49, 67, 83, 100],
+    [115, 108, 94, 76, 64, 50, 44, 40, 34, 41, 45, 51, 65, 77, 95, 109],
+    [118, 113, 103, 92, 80, 68, 60, 56, 54, 57, 61, 69, 81, 93, 104, 114],
+    [119, 116, 111, 106, 97, 88, 84, 74, 72, 75, 85, 89, 98, 107, 112, 117],
+]
+
+/// The value that the bitstream stores for a distance.
+@inline
+@overflow(wrap)
+fn plane(distance: u64, width: u64) -> u32 {
+    let row = distance / width
+    let col = distance - row * width
+    if col <= 8 && row < 8 { return NEARBY[row][8 - col].to_u32() + 1 }
+    if col + 8 > width && row < 7 { return NEARBY[row + 1][8 + width - col].to_u32() + 1 }
+    distance.to_u32() + 120
+}
+
+/// The prefix symbol, extra bit count and extra bits of a length or a distance.
+@inline
+@overflow(wrap)
+fn prefix(value: u32) -> (u32, u32, u32) {
+    let v = value - 1
+    if v < 4 { return (v, 0, 0) }
+    let high = 31 - v.leading_zeros()
+    let half = (v >> (high - 1)) & 1
+    let size = high - 1
+    (2 * high + half, size, v & ((1 << size) - 1))
+}
+
+@inline
+@overflow(wrap)
+fn common(px: [u32], a: u64, b: u64, from: u64, limit: u64) -> u64 {
+    let n = from
+    while n + 4 <= limit {
+        let same = std.simd.u32x4.load_slice(px, a + n) == std.simd.u32x4.load_slice(px, b + n)
+        let bits = same.bitmask() & 15
+        if bits != 15 { return n + (~bits).trailing_zeros().to_u64() }
+        n += 4
+    }
+    while n < limit && px[a + n] == px[b + n] { n += 1 }
+    n
+}
+
+/// Every earlier place with the same next two pixels, newest first.
+struct Chain {
+    head: Vec<u32>,
+    prev: Vec<u32>,
+    shift: u32,
+    run: u64,
+}
+
+@overflow(wrap)
+fn Chain.new(size: u64) -> Chain {
+    let bits: u32 = 12
+    while bits < 18 && (1 << bits) < size { bits += 1 }
+    Chain { head: Vec.filled<u32>(1 << bits.to_u64(), NONE), prev: Vec.filled<u32>(size, NONE), shift: 32 - bits, run: 0 }
+}
+
+/// Adds position `at` and returns the newest earlier one. Inside a run of one color, only places
+/// with the same amount of run left share a chain.
+@inline
+@overflow(wrap)
+fn Chain.add(mut c: Chain, px: [u32], at: u64) -> u32 {
+    if at + 1 >= px.len() { return NONE }
+    let next = px[at + 1]
+    if px[at] == next {
+        if c.run <= at {
+            c.run = at + 1
+            while c.run < px.len() && px[c.run] == next { c.run += 1 }
+        }
+        next = std.num.min(c.run - at, LONGEST).to_u32()
+    }
+    let slot = ((px[at] * 0x9e37_79b1 ^ next) * 0x85eb_ca6b) >> c.shift
+    let old = c.head[slot.to_u64()]
+    c.prev[at] = old
+    c.head[slot.to_u64()] = at.to_u32()
+    old
+}
+
+/// The best copy at `at`, as (length, distance, gain). `unit` is about what one pixel costs, in
+/// quarter bits.
+@overflow(wrap)
+fn search(px: [u32], prev: [u32], newest: u32, at: u64, width: u64, depth: u32, unit: i32) -> (u64, u64, i32) {
+    let limit = std.num.min(px.len() - at, LONGEST)
+    let length: u64 = 0
+    let distance: u64 = 0
+    let gain: i32 = 0
+    for near in [width, 1] {
+        if near > at || px[at - near] != px[at] { continue }
+        let n = common(px, at - near, at, 1, limit)
+        let worth = n.to_i32() * unit - 24
+        if worth > gain {
+            gain = worth
+            length = n
+            distance = near
+        }
+    }
+    let from = newest
+    let left = depth
+    while from != NONE && left > 0 && length < limit {
+        let place = from.to_u64()
+        if at - place > WINDOW { break }
+        if px[place + length] == px[at + length] && px[place] == px[at] {
+            let n = common(px, place, at, 1, limit)
+            if n > length || (n + 4 > length && n > 1) {
+                let code = plane(at - place, width)
+                let worth = n.to_i32() * unit - 24 - (if code > 120 { 4 * (32 - code.leading_zeros()) } else { 0 }).to_i32()
+                if worth > gain {
+                    gain = worth
+                    length = n
+                    distance = at - place
+                }
+            }
+        }
+        from = prev[place]
+        left -= 1
+    }
+    (length, distance, gain)
+}
+
+/// Finds copies greedily, but waits one pixel when that gives a better one.
+@overflow(wrap)
+fn find(px: [u32], width: u64, depth: u32, unit: i32) -> Vec<Copy> {
+    let out: Vec<Copy> = []
+    let size = px.len()
+    let chain = Chain.new(size)
+    let at: u64 = 0
+    let ready = false
+    let length: u64 = 0
+    let distance: u64 = 0
+    let gain: i32 = 0
+    while at < size {
+        if !ready {
+            let newest = chain.add(px, at)
+            let (a, b, c) = search(px, chain.prev, newest, at, width, depth, unit)
+            length = a
+            distance = b
+            gain = c
+        }
+        ready = false
+        if gain <= 0 {
+            at += 1
+            continue
+        }
+        let known = at + 1
+        if length < 64 && at + 1 < size {
+            let newest = chain.add(px, at + 1)
+            known += 1
+            let (a, b, c) = search(px, chain.prev, newest, at + 1, width, depth, unit)
+            if c > gain + unit {
+                length = a
+                distance = b
+                gain = c
+                ready = true
+                at += 1
+                continue
+            }
+        }
+        out.push(Copy { at: at.to_u32(), length: length.to_u32(), distance: distance.to_u32() })
+        let end = at + length
+        while known < end {
+            chain.add(px, known)
+            known += 1
+        }
+        at = end
+        if known > at {
+            let newest = chain.prev[at]
+            let (a, b, c) = search(px, chain.prev, newest, at, width, depth, unit)
+            length = a
+            distance = b
+            gain = c
+            ready = true
+        }
+    }
+    out
+}

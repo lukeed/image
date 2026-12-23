@@ -4,23 +4,33 @@ const WEBP_SIDE: u32 = 16383
 
 /// Quality 101 is lossless.
 pub fn webp(source: view image.Image, quality: u32) -> Vec<u8> fails { image.Error } {
-    if quality > 100 { return image.webp_encode(source)? }
     let w = source.w
     let h = source.h
     let src = source.pixels.view_of()
     if w == 0 || h == 0 || src.len() != w.to_u64() * h.to_u64() * 4 { fail .Malformed }
     if w > WEBP_SIDE || h > WEBP_SIDE { fail .Unsupported }
+    if quality > 100 {
+        let body = vp8l.encode(src, w, h)
+        let out: Vec<u8> = Vec.with_capacity_u8(body.len() + 32)
+        open(mut out)
+        chunk(mut out, 0x4c385056, body)
+        close(mut out)
+        return out
+    }
     let opaque = is_opaque(src)
     let frame = match vp8.encode(src, w, h, quality, opaque) {
         .Some(frame) => frame
         .None => fail .Unsupported
     }
     let alpha: Vec<u8> = []
-    if !opaque { alpha = alpha_plane(src, w, h)? }
+    if !opaque {
+        // An ALPH chunk leaves out the five bytes of the lossless header.
+        let body = vp8l.encode_alpha(src, w, h)
+        alpha.push(1)
+        alpha.push_bytes(body[5..body.len()])
+    }
     let out: Vec<u8> = Vec.with_capacity_u8(frame.len() + alpha.len() + 64)
-    push32(mut out, 0x46464952)
-    push32(mut out, 0)
-    push32(mut out, 0x50424557)
+    open(mut out)
     if !opaque {
         push32(mut out, 0x58385056)
         push32(mut out, 10)
@@ -29,8 +39,7 @@ pub fn webp(source: view image.Image, quality: u32) -> Vec<u8> fails { image.Err
         chunk(mut out, 0x48504c41, alpha)
     }
     chunk(mut out, 0x20385056, frame)
-    let size = out.len() - 8
-    for n in 0..4u64 { out[4 + n] = ((size >> (n * 8).to_u32()) & 255).to_u8() }
+    close(mut out)
     out
 }
 
@@ -43,19 +52,15 @@ fn is_opaque(src: [u8]) -> bool {
     true
 }
 
-/// Compresses the alpha channel as the green channel of a lossless image, without its file header.
-fn alpha_plane(src: [u8], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
-    let pixels: Vec<u8> = Vec.with_capacity_u8(src.len())
-    let at: u64 = 3
-    while at < src.len() {
-        for byte in [src[at], src[at], src[at], 255] { pixels.push(byte) }
-        at += 4
-    }
-    let file = image.webp_encode(image.Image { w, h, pixels: move pixels })?
-    let size = std.bytes.load_u32_le(file, 16).to_u64()
-    let out: Vec<u8> = [1]
-    out.push_bytes(file[25..20 + size])
-    out
+fn open(mut out: Vec<u8>) {
+    push32(mut out, 0x46464952)
+    push32(mut out, 0)
+    push32(mut out, 0x50424557)
+}
+
+fn close(mut out: Vec<u8>) {
+    let size = out.len() - 8
+    for n in 0..4u64 { out[4 + n] = ((size >> (n * 8).to_u32()) & 255).to_u8() }
 }
 
 fn chunk(mut out: Vec<u8>, name: u32, body: [u8]) {

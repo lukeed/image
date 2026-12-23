@@ -1,0 +1,243 @@
+namespace vp8l
+
+const MOST: u64 = 64
+
+/// The five alphabets of one group share an array: green with lengths and cache slots, red, blue,
+/// alpha, distance.
+@derive(Copy)
+struct Shape {
+    green: u64,
+    size: u64,
+}
+
+@overflow(wrap)
+fn Shape.new(cache: u32) -> Shape {
+    let green: u64 = 280 + (if cache > 0 { 1 << cache.to_u64() } else { 0 })
+    Shape { green, size: green + 3 * 256 + 40 }
+}
+
+@overflow(wrap)
+fn Shape.parts(s: Shape) -> [(u64, u64); 5] {
+    [(0, s.green), (s.green, 256), (s.green + 256, 256), (s.green + 512, 256), (s.green + 768, 40)]
+}
+
+/// `x * log2(x)`, from a table when it can.
+struct Logs { table: Vec<f32> }
+
+@overflow(wrap)
+fn Logs.new() -> Logs {
+    let table: Vec<f32> = [0.0]
+    for i in 1..16384u32 { table.push((i.to_f64() * std.f64.log2(i.to_f64())).to_f32()) }
+    Logs { table: move table }
+}
+
+@inline
+@overflow(wrap)
+fn Logs.of(l: view Logs, x: u32) -> f32 {
+    if x < 16384 { return l.table[x.to_u64()] }
+    (x.to_f64() * std.f64.log2(x.to_f64())).to_f32()
+}
+
+/// About how many bits a group costs, with its trees.
+@overflow(wrap)
+fn Logs.cost(l: view Logs, counts: [u32], shape: Shape) -> f32 {
+    let bits: f32 = 0.0
+    for (from, size) in shape.parts() {
+        let total: u32 = 0
+        let kinds: u32 = 0
+        let sum: f32 = 0.0
+        for i in from..from + size {
+            let n = counts[i]
+            if n == 0 { continue }
+            total += n
+            kinds += 1
+            sum += l.of(n)
+        }
+        bits += l.of(total) - sum + (if kinds < 3 { 12.0 } else { 40.0 + 3.6 * kinds.to_f32() })
+    }
+    bits
+}
+
+@overflow(wrap)
+fn Logs.joined(l: view Logs, a: [u32], b: [u32], shape: Shape) -> f32 {
+    let bits: f32 = 0.0
+    for (from, size) in shape.parts() {
+        let total: u32 = 0
+        let kinds: u32 = 0
+        let sum: f32 = 0.0
+        for i in from..from + size {
+            let n = a[i] + b[i]
+            if n == 0 { continue }
+            total += n
+            kinds += 1
+            sum += l.of(n)
+        }
+        bits += l.of(total) - sum + (if kinds < 3 { 12.0 } else { 40.0 + 3.6 * kinds.to_f32() })
+    }
+    bits
+}
+
+/// The symbols that each tile uses: `starts[t]..starts[t + 1]` in the other two.
+struct Tiles {
+    starts: Vec<u32>,
+    symbols: Vec<u16>,
+    counts: Vec<u32>,
+}
+
+/// The price of each symbol for a group, given its counts.
+@overflow(wrap)
+fn price(counts: [u32], shape: Shape, mut out: [f32]) {
+    for (from, size) in shape.parts() {
+        let total: u32 = 0
+        for i in from..from + size { total += counts[i] }
+        let most = std.f64.log2(total.to_f64() + 1.0).to_f32()
+        let last: u32 = 0
+        let bits: f32 = most + 3.0
+        for i in from..from + size {
+            let n = counts[i]
+            if n != last {
+                last = n
+                bits = if n == 0 { most + 3.0 } else { most - std.f64.log2(n.to_f64()).to_f32() }
+            }
+            out[i] = bits
+        }
+    }
+}
+
+@overflow(wrap)
+fn Tiles.cost(t: view Tiles, tile: u64, prices: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for i in t.starts[tile].to_u64()..t.starts[tile + 1].to_u64() { sum += prices[t.symbols[i].to_u64()] * t.counts[i].to_f32() }
+    sum
+}
+
+@overflow(wrap)
+fn Tiles.gather(t: view Tiles, groups: [u32], count: u64, shape: Shape) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled<u32>(count * shape.size, 0)
+    for tile in 0..groups.len() {
+        let base = groups[tile].to_u64() * shape.size
+        for i in t.starts[tile].to_u64()..t.starts[tile + 1].to_u64() { out[base + t.symbols[i].to_u64()] += t.counts[i] }
+    }
+    out
+}
+
+/// Gives each tile a group of trees. Returns the groups, and the counts of each one.
+@overflow(wrap)
+fn cluster(t: view Tiles, shape: Shape, logs: view Logs) -> (Vec<u32>, Vec<u32>) {
+    let total = t.starts.len() - 1
+    let groups: Vec<u32> = Vec.filled<u32>(total, 0)
+    let most = std.num.min(MOST, std.num.max(total / 4, 1))
+    let counts = t.gather(groups, 1, shape)
+    if most == 1 { return (move groups, move counts) }
+
+    // Start with one group, then keep giving the tile that fits worst its own.
+    let prices: Vec<f32> = Vec.filled<f32>(shape.size, 0.0)
+    price(counts, shape, mut prices)
+    let best: Vec<f32> = Vec.with_capacity<f32>(total)
+    let own: Vec<f32> = Vec.with_capacity<f32>(total)
+    let alone: Vec<u32> = Vec.filled<u32>(shape.size, 0)
+    for tile in 0..total {
+        best.push(t.cost(tile, prices))
+        for i in t.starts[tile].to_u64()..t.starts[tile + 1].to_u64() { alone[t.symbols[i].to_u64()] = t.counts[i] }
+        price(alone, shape, mut prices)
+        own.push(t.cost(tile, prices))
+        for i in t.starts[tile].to_u64()..t.starts[tile + 1].to_u64() { alone[t.symbols[i].to_u64()] = 0 }
+        price(counts, shape, mut prices)
+    }
+    let count: u64 = 1
+    while count < most {
+        let worst: f32 = 200.0
+        let seed = total
+        for tile in 0..total {
+            let excess = best[tile] - own[tile]
+            if excess > worst {
+                worst = excess
+                seed = tile
+            }
+        }
+        if seed == total { break }
+        for i in t.starts[seed].to_u64()..t.starts[seed + 1].to_u64() { alone[t.symbols[i].to_u64()] = t.counts[i] }
+        price(alone, shape, mut prices)
+        for i in t.starts[seed].to_u64()..t.starts[seed + 1].to_u64() { alone[t.symbols[i].to_u64()] = 0 }
+        for tile in 0..total {
+            let cost = t.cost(tile, prices)
+            if cost < best[tile] {
+                best[tile] = cost
+                groups[tile] = count.to_u32()
+            }
+        }
+        best[seed] = own[seed]
+        count += 1
+    }
+    for _ in 0..3 {
+        counts = t.gather(groups, count, shape)
+        assign(t, counts, count, shape, mut groups)
+    }
+    counts = t.gather(groups, count, shape)
+
+    // Join groups while that saves more in trees than it costs in codes.
+    let live: Vec<bool> = Vec.filled<bool>(count, true)
+    let costs: Vec<f32> = Vec.with_capacity<f32>(count)
+    for g in 0..count { costs.push(logs.cost(counts[g * shape.size..(g + 1) * shape.size], shape)) }
+    let pairs: Vec<f32> = Vec.filled<f32>(count * count, 0.0)
+    for a in 0..count { for b in a + 1..count { pairs[a * count + b] = save(counts, costs, shape, logs, a, b) } }
+    while true {
+        let gain: f32 = 0.0
+        let x: u64 = 0
+        let y: u64 = 0
+        for a in 0..count {
+            if !live[a] { continue }
+            for b in a + 1..count {
+                if live[b] && pairs[a * count + b] > gain {
+                    gain = pairs[a * count + b]
+                    x = a
+                    y = b
+                }
+            }
+        }
+        if gain <= 0.0 { break }
+        for i in 0..shape.size { counts[x * shape.size + i] += counts[y * shape.size + i] }
+        live[y] = false
+        costs[x] = logs.cost(counts[x * shape.size..(x + 1) * shape.size], shape)
+        for tile in 0..total { if groups[tile] == y.to_u32() { groups[tile] = x.to_u32() } }
+        for g in 0..count {
+            if !live[g] || g == x { continue }
+            if g < x { pairs[g * count + x] = save(counts, costs, shape, logs, g, x) } else { pairs[x * count + g] = save(counts, costs, shape, logs, x, g) }
+        }
+    }
+
+    // Close the gaps in the numbering.
+    let names: Vec<u32> = Vec.filled<u32>(count, NONE)
+    let next: u32 = 0
+    for tile in 0..total {
+        let g = groups[tile].to_u64()
+        if names[g] == NONE {
+            names[g] = next
+            next += 1
+        }
+        groups[tile] = names[g]
+    }
+    counts = t.gather(groups, next.to_u64(), shape)
+    (move groups, move counts)
+}
+
+@overflow(wrap)
+fn save(counts: [u32], costs: [f32], shape: Shape, logs: view Logs, a: u64, b: u64) -> f32 {
+    costs[a] + costs[b] - logs.joined(counts[a * shape.size..(a + 1) * shape.size], counts[b * shape.size..(b + 1) * shape.size], shape)
+}
+
+@overflow(wrap)
+fn assign(t: view Tiles, counts: [u32], count: u64, shape: Shape, mut groups: [u32]) {
+    let prices: Vec<f32> = Vec.filled<f32>(shape.size, 0.0)
+    let best: Vec<f32> = Vec.filled<f32>(groups.len(), std.f32.INFINITY)
+    for g in 0..count {
+        price(counts[g * shape.size..(g + 1) * shape.size], shape, mut prices)
+        for tile in 0..groups.len() {
+            let cost = t.cost(tile, prices)
+            if cost < best[tile] {
+                best[tile] = cost
+                groups[tile] = g.to_u32()
+            }
+        }
+    }
+}
