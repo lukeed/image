@@ -15,6 +15,7 @@ let output = image.jpeg(thumb, { quality: 80 });
 
 - **Reads** PNG, JPEG, WebP, GIF (first frame), BMP, QOI and PPM.
 - **Writes** JPEG, PNG and lossless WebP.
-- **Doesn't do** lossy WebP output, AVIF, EXIF rotation, or color profiles.
+- **Turns** photos upright from their EXIF orientation. Pass `orient: false` to skip it.
+- **Doesn't do** lossy WebP output, AVIF, or color profiles.
 
 See the [benchmark](bench/results.md).
