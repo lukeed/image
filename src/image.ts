@@ -7,12 +7,18 @@ import type { Bytes } from "./engine.js";
 export type Format = "png" | "jpeg" | "gif" | "webp" | "bmp" | "qoi" | "ppm";
 
 export type Info = {
+  /** The size after `orientation` is applied, which is what `decode` returns. */
   width: number;
   height: number;
   format: Format;
   /** Channels per pixel in the file. Indexed images have one. */
   channels: number;
   alpha: boolean;
+  /**
+   * The EXIF orientation, from 1 to 8. 1 is upright, and 6 is a typical
+   * portrait phone photo.
+   */
+  orientation: number;
 };
 
 /**
@@ -39,6 +45,13 @@ export type DecodeOptions = {
    * @default 1
    */
   scale?: 1 | 0.5 | 0.25 | 0.125;
+  /**
+   * Turns the pixels upright, as the EXIF orientation of a JPEG, PNG or WebP
+   * asks.
+   *
+   * @default true
+   */
+  orient?: boolean;
 };
 
 export type Filter =
@@ -84,7 +97,13 @@ type Encode = (
 
 type Exports = {
   inspect(pointer: number, length: number): number;
-  decode(pointer: number, length: number, limit: number, scale: number): number;
+  decode(
+    pointer: number,
+    length: number,
+    limit: number,
+    scale: number,
+    orient: number,
+  ): number;
   resize(
     pointer: number,
     length: number,
@@ -148,14 +167,14 @@ export class Image {
     return info(head);
   }
 
-  /** Decodes the first frame. It does not apply EXIF rotation or color profiles. */
+  /** Decodes the first frame. It does not apply color profiles. */
   decode(bytes: Uint8Array, options: DecodeOptions = {}): Pixels {
-    let { limit = 32_000_000, scale = 1 } = options;
+    let { limit = 32_000_000, scale = 1, orient = true } = options;
     check("limit", limit, 1, 67_108_864);
     if (![1, 0.5, 0.25, 0.125].includes(scale))
       throw new RangeError(`Invalid scale: ${scale}`);
     let [head, data] = this.#run(bytes, (wasm, pointer, length) =>
-      wasm.decode(pointer, length, limit, scale * 8),
+      wasm.decode(pointer, length, limit, scale * 8, orient ? 1 : 0),
     );
     let { width, height } = info(head);
     return { width, height, data: new Uint8ClampedArray(data.buffer) };
@@ -227,6 +246,7 @@ function info(head: Bytes): Info {
     format: FORMATS[head[8]],
     channels: head[9],
     alpha: head[10] === 1,
+    orientation: head[11],
   };
 }
 

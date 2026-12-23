@@ -1,0 +1,121 @@
+namespace pixels
+
+/// The EXIF orientation of a JPEG, PNG or WebP file, from 1 to 8. It is 1 when absent or damaged.
+fn orientation(src: [u8], format: image.Format) -> u8 {
+    match format {
+        .Jpeg => jpeg_orientation(src)
+        .Png => png_orientation(src)
+        .Webp => webp_orientation(src)
+        _ => 1
+    }
+}
+
+fn jpeg_orientation(src: [u8]) -> u8 {
+    let at: u64 = 2
+    while at + 4 <= src.len() {
+        if src[at] != 255 { return 1 }
+        let marker = src[at + 1]
+        if marker == 255 {
+            at += 1
+            continue
+        }
+        if marker == 0xda || marker == 0xd9 { return 1 }
+        let size = std.bytes.load_u16_be(src, at + 2).to_u64()
+        let end = at + 2 + size
+        if size < 2 || end > src.len() { return 1 }
+        if marker == 0xe1 && tagged(src[at + 4..end]) { return tiff(src[at + 10..end]) }
+        at = end
+    }
+    1
+}
+
+fn png_orientation(src: [u8]) -> u8 {
+    let at: u64 = 8
+    while at + 12 <= src.len() {
+        let size = std.bytes.load_u32_be(src, at).to_u64()
+        if size > src.len() - at - 12 { return 1 }
+        if std.bytes.load_u32_be(src, at + 4) == 0x6558_4966 { return tiff(src[at + 8..at + 8 + size]) }
+        at += size + 12
+    }
+    1
+}
+
+fn webp_orientation(src: [u8]) -> u8 {
+    let at: u64 = 12
+    while at + 8 <= src.len() {
+        let size = std.bytes.load_u32_le(src, at + 4).to_u64()
+        if size > src.len() - at - 8 { return 1 }
+        if std.bytes.load_u32_be(src, at) == 0x4558_4946 {
+            let data = src[at + 8..at + 8 + size]
+            return if tagged(data) { tiff(data[6..data.len()]) } else { tiff(data) }
+        }
+        at += 8 + size + (size & 1)
+    }
+    1
+}
+
+/// True for data that starts with `Exif\0\0`.
+fn tagged(data: [u8]) -> bool {
+    data.len() >= 6 && std.bytes.load_u32_be(data, 0) == 0x4578_6966 && data[4] == 0 && data[5] == 0
+}
+
+fn tiff(data: [u8]) -> u8 {
+    if data.len() < 8 { return 1 }
+    let order = std.bytes.load_u32_be(data, 0)
+    if order != 0x4949_2a00 && order != 0x4d4d_002a { return 1 }
+    let little = order == 0x4949_2a00
+    let from = if little { std.bytes.load_u32_le(data, 4) } else { std.bytes.load_u32_be(data, 4) }
+    let at = from.to_u64()
+    if at + 2 > data.len() { return 1 }
+    let count = short(data, at, little)
+    at += 2
+    for _ in 0..count {
+        if at + 12 > data.len() { return 1 }
+        if short(data, at, little) == 0x0112 {
+            let value = short(data, at + 8, little)
+            return if short(data, at + 2, little) == 3 && value >= 1 && value <= 8 { value.to_u8() } else { 1 }
+        }
+        at += 12
+    }
+    1
+}
+
+fn short(data: [u8], at: u64, little: bool) -> u32 {
+    if little { std.bytes.load_u16_le(data, at).to_u32() } else { std.bytes.load_u16_be(data, at).to_u32() }
+}
+
+/// Turns RGBA pixels upright. An orientation of 5 or more swaps the width and height.
+@overflow(wrap)
+fn upright(src: [u8], w: u64, h: u64, turn: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(src.len(), 0)
+    let dst = out.view_of_mut()
+    let wide = if turn >= 5 { h } else { w }
+    let right = w - 1
+    let down = h - 1
+    let row: u64 = 0
+    // Small tiles keep both sides of a transpose in the cache.
+    while row < h {
+        let bottom = std.num.min<u64>(row + 32, h)
+        let left: u64 = 0
+        while left < w {
+            let end = std.num.min<u64>(left + 32, w)
+            for y in row..bottom {
+                for x in left..end {
+                    let to = match turn {
+                        2 => y * wide + (right - x)
+                        3 => (down - y) * wide + (right - x)
+                        4 => (down - y) * wide + x
+                        5 => x * wide + y
+                        6 => x * wide + (down - y)
+                        7 => (right - x) * wide + (down - y)
+                        _ => (right - x) * wide + y
+                    }
+                    std.bytes.store_u32_le_slice(mut dst, to * 4, std.bytes.load_u32_le(src, (y * w + x) * 4))
+                }
+            }
+            left = end
+        }
+        row = bottom
+    }
+    out
+}

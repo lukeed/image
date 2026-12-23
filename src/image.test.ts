@@ -50,6 +50,7 @@ test("jpeg", () => {
       format: "jpeg",
       channels: 3,
       alpha: false,
+      orientation: 1,
     });
     let { data } = image.decode(bytes);
     let total = data.reduce(
@@ -102,4 +103,113 @@ test("errors", () => {
   expect(() =>
     image.png({ width: 3, height: 3, data: new Uint8ClampedArray(4) }),
   ).toThrow(RangeError);
+});
+
+/** A TIFF block with one entry: the orientation. */
+function tiff(orientation: number, little: boolean): Uint8Array {
+  let data = new Uint8Array(26);
+  let view = new DataView(data.buffer);
+  data.set(little ? [73, 73] : [77, 77]);
+  view.setUint16(2, 42, little);
+  view.setUint32(4, 8, little);
+  view.setUint16(8, 1, little);
+  view.setUint16(10, 0x0112, little);
+  view.setUint16(12, 3, little);
+  view.setUint32(14, 1, little);
+  view.setUint16(18, orientation, little);
+  return data;
+}
+
+let text = (value: string) => new TextEncoder().encode(value);
+
+function join(...parts: Uint8Array[]): Uint8Array {
+  return new Uint8Array(Buffer.concat(parts));
+}
+
+function number(value: number, little = false): Uint8Array {
+  let data = new Uint8Array(4);
+  new DataView(data.buffer).setUint32(0, value, little);
+  return data;
+}
+
+const EXIF = {
+  jpeg(source: Pixels, exif: Uint8Array) {
+    let bytes = image.jpeg(source, { quality: 100, chroma: "4:4:4" });
+    let head = new Uint8Array([255, 0xe1, 0, exif.length + 8]);
+    let block = join(head, text("Exif\0\0"), exif);
+    return join(bytes.subarray(0, 2), block, bytes.subarray(2));
+  },
+  png(source: Pixels, exif: Uint8Array) {
+    let bytes = image.png(source);
+    let chunk = join(text("eXIf"), exif);
+    let block = join(number(exif.length), chunk, number(Bun.hash.crc32(chunk)));
+    return join(bytes.subarray(0, 33), block, bytes.subarray(33));
+  },
+  webp(source: Pixels, exif: Uint8Array) {
+    let bytes = image.webp(source);
+    let size = new Uint8Array(10);
+    size.set([8, 0, 0, 0, source.width - 1, 0, 0, source.height - 1]);
+    let body = join(
+      text("WEBPVP8X"),
+      number(10, true),
+      size,
+      bytes.subarray(12),
+      text("EXIF"),
+      number(exif.length, true),
+      exif,
+    );
+    return join(text("RIFF"), number(body.length, true), body);
+  },
+};
+
+const TURNS: Record<number, (x: number, y: number) => [number, number]> = {
+  1: (x, y) => [x, y],
+  2: (x, y) => [47 - x, y],
+  3: (x, y) => [47 - x, 34 - y],
+  4: (x, y) => [x, 34 - y],
+  5: (x, y) => [y, x],
+  6: (x, y) => [34 - y, x],
+  7: (x, y) => [34 - y, 47 - x],
+  8: (x, y) => [y, 47 - x],
+};
+
+for (let [format, write] of Object.entries(EXIF))
+  test(`${format} orientation`, () => {
+    let source = picture(48, 35);
+    for (let [name, turn] of Object.entries(TURNS)) {
+      let orientation = Number(name);
+      let bytes = write(source, tiff(orientation, orientation % 2 === 0));
+      let raw = image.decode(bytes, { orient: false });
+      let { width, height, data } = image.decode(bytes);
+      expect(image.inspect(bytes)).toMatchObject({
+        width,
+        height,
+        orientation,
+      });
+      expect([raw.width, raw.height]).toEqual([48, 35]);
+      expect([width, height]).toEqual(orientation < 5 ? [48, 35] : [35, 48]);
+      for (let y = 0; y < 35; y++)
+        for (let x = 0; x < 48; x++) {
+          let [toX, toY] = turn(x, y);
+          let from = (y * 48 + x) * 4;
+          let to = (toY * width + toX) * 4;
+          if (
+            data[to] !== raw.data[from] ||
+            data[to + 1] !== raw.data[from + 1]
+          )
+            throw new Error(`Orientation ${orientation} moved ${x},${y}`);
+        }
+    }
+  });
+
+test("a damaged orientation is ignored", () => {
+  let source = picture(48, 35);
+  for (let exif of [
+    tiff(0, true),
+    tiff(9, false),
+    tiff(6, true).subarray(0, 15),
+    new Uint8Array(26),
+    new Uint8Array(3),
+  ])
+    expect(image.inspect(EXIF.jpeg(source, exif)).orientation).toBe(1);
 });
