@@ -56,11 +56,6 @@ priv struct Tape {
     ac: [[u32; 257]; 2],
 }
 
-/// Luma sampling grid. Both modes are baseline Huffman JPEG; 4:2:0 packs
-/// four luma blocks and two box-averaged chroma blocks into a 16x16 MCU.
-@derive(Copy, Eq)
-priv enum Subsampling { Y444, Y420 }
-
 /// Scale a quantization table for a JPEG quality factor, clamped to 1..=100.
 pub fn scaled_quant(base: [u16; 64], quality: u32) -> [u16; 64] {
     let q = std.num.clamp<u32>(quality, 1u32, 100u32)
@@ -128,16 +123,16 @@ priv fn tile_444_interior(pixels: [u8], stride: u64, base: u64, mut y_block: [i3
 /// Convert one MCU directly from RGBA. The last tile replicates edge pixels.
 @cold
 @overflow(wrap)
-priv fn tile_at(source: view image.Image, bx: u32, by: u32, mut y_block: [i32; 64], mut cb_block: [i32; 64], mut cr_block: [i32; 64]) {
-    let width = source.w.to_u64()
-    let last_x = source.w - 1
-    let last_y = source.h - 1
+priv fn tile_at(source: [u8], w: u32, h: u32, bx: u32, by: u32, mut y_block: [i32; 64], mut cb_block: [i32; 64], mut cr_block: [i32; 64]) {
+    let width = w.to_u64()
+    let last_x = w - 1
+    let last_y = h - 1
     for y in 0..8u32 {
         let sy = if by + y > last_y { last_y } else { by + y }
         for x in 0..8u32 {
             let sx = if bx + x > last_x { last_x } else { bx + x }
             let at = (sy.to_u64() * width + sx.to_u64()) * 4
-            let (yy, cb, cr) = rgb_ycc_direct(source.pixels[at], source.pixels[at + 1], source.pixels[at + 2])
+            let (yy, cb, cr) = rgb_ycc_direct(source[at], source[at + 1], source[at + 2])
             let slot = y * 8 + x
             y_block[slot] = yy.to_i32() - 128
             cb_block[slot] = cb.to_i32() - 128
@@ -148,13 +143,13 @@ priv fn tile_at(source: view image.Image, bx: u32, by: u32, mut y_block: [i32; 6
 
 /// Eight RGBA pixels, extending the last column only on the right edge.
 @inline
-priv fn rgb8_load(source: view image.Image, x: u32, y: u32) -> simd<i32, 8> {
-    let start = y.to_u64() * source.w.to_u64() * 4
-    if x + 8 <= source.w { return std.simd.i32x8.load(source.pixels, start + x.to_u64() * 4) }
+priv fn rgb8_load(source: [u8], w: u32, x: u32, y: u32) -> simd<i32, 8> {
+    let start = y.to_u64() * w.to_u64() * 4
+    if x + 8 <= w { return std.simd.i32x8.load(source, start + x.to_u64() * 4) }
     let rgba = [0i32; 8]
     for i in 0..8u32 {
-        let sx = std.num.min<u32>(x + i, source.w - 1)
-        rgba[i] = std.bytes.load_u32_le(source.pixels, start + sx.to_u64() * 4).to_i32()
+        let sx = std.num.min<u32>(x + i, w - 1)
+        rgba[i] = std.bytes.load_u32_le(source, start + sx.to_u64() * 4).to_i32()
     }
     std.simd.i32x8.from_array(rgba)
 }
@@ -235,15 +230,15 @@ priv fn tile_420_mcu_interior(pixels: [u8], stride: u64, base: u64,
 /// One luma quadrant and its 4×4 chroma cells (edge MCUs and tests).
 @cold
 @overflow(wrap)
-priv fn tile_420(source: view image.Image, bx: u32, by: u32, offset: u64,
+priv fn tile_420(source: [u8], w: u32, h: u32, bx: u32, by: u32, offset: u64,
     mut y_block: [i16; 64], mut cb_block: [i16; 64], mut cr_block: [i16; 64]) {
     for row in 0..4u64 {
         let cb = lanes8(0)
         let cr = lanes8(0)
         for dy in 0..2u64 {
             let y = row * 2 + dy
-            let sy = std.num.min<u32>(by + y.to_u32(), source.h - 1)
-            let (y16, cbt, crt) = rgba8_to_ycc_420(rgb8_load(source, bx, sy))
+            let sy = std.num.min<u32>(by + y.to_u32(), h - 1)
+            let (y16, cbt, crt) = rgba8_to_ycc_420(rgb8_load(source, w, bx, sy))
             std.simd.i16x8.store_slice(y16, mut y_block, y * 8)
             cb += cbt; cr += crt
         }
@@ -641,15 +636,117 @@ priv fn emit_header(mut out: Vec<u8>, w: u32, h: u32, luma: [u16; 64], chroma: [
 }
 
 pub fn encode(source: view image.Image, quality: u32) -> Vec<u8> fails { image.Error } {
-    encode_with(source, quality, .Y444)?
+    encode_with(source, quality, false)?
 }
 
 pub fn encode_420(source: view image.Image, quality: u32) -> Vec<u8> fails { image.Error } {
-    encode_with(source, quality, .Y420)?
+    encode_with(source, quality, true)?
+}
+
+priv fn encode_with(source: view image.Image, quality: u32, half: bool) -> Vec<u8> fails { image.Error } {
+    let _ = image.source_bytes(source, image.MAX_RASTER_PIXELS)?
+    let e = Encoder.new(source.w, source.h, quality, half)?
+    e.push(source.pixels.view_of())
+    e.finish()?
+}
+
+/// Encodes rows as they arrive. It keeps the quantized blocks, because the best Huffman tables
+/// need the counts of the whole picture.
+pub struct Encoder {
+    priv w: u32
+    priv h: u32
+    priv half: bool
+    priv luma: [u16; 64]
+    priv chroma: [u16; 64]
+    priv positions: [u64; 2048]
+    priv tape: Tape
+    priv preds: [i32; 3]
+    priv held: Vec<u8>
+    priv y: u64
+}
+
+/// `half` stores one chroma sample for each 2x2 pixels.
+pub fn Encoder.new(w: u32, h: u32, quality: u32, half: bool) -> Encoder fails { image.Error } {
+    if w == 0 || h == 0 || quality == 0 || quality > 100 || w > 65535 || h > 65535 { fail image.Error.Unsupported }
+    let _ = image.pixel_bytes(w, h, image.MAX_RASTER_PIXELS)?
+    let blocks = ceil_div(w, 8).to_u64() * ceil_div(h, 8).to_u64()
+    let positions = [0u64; 2048]
+    init_ac_positions(mut positions)
+    Encoder {
+        w, h, half, positions,
+        luma: scaled_quant(LUMA_QUANT, quality),
+        chroma: scaled_quant(CHROMA_QUANT, quality),
+        tape: Tape {
+            active: Vec.with_capacity(blocks * 3 / (if half { 2 } else { 1 }) + 1024),
+            values: Vec.with_capacity(blocks * 8),
+            dc: [[0; 257]; 2],
+            ac: [[0; 257]; 2],
+        },
+        preds: [0; 3], held: [], y: 0,
+    }
+}
+
+/// Takes the next RGBA rows, any number of them. Alpha has no effect.
+pub fn Encoder.push(mut e: Encoder, rows: [u8]) {
+    let row = e.w.to_u64() * 4
+    let size = row * (if e.half { 16 } else { 8 })
+    e.y += rows.len() / row
+    let at: u64 = 0
+    if e.held.len() > 0 {
+        at = std.num.min<u64>(size - e.held.len(), rows.len())
+        e.held.push_bytes(rows[0..at])
+        if e.held.len() < size { return }
+        let held = std.mem.replace<Vec<u8>>(mut e.held, [])
+        e.scan(held.view_of())
+        held.clear()
+        e.held = move held
+    }
+    let whole = at + (rows.len() - at) / size * size
+    if whole > at { e.scan(rows[at..whole]) }
+    e.held.push_bytes(rows[whole..rows.len()])
+}
+
+/// Call this after the last row.
+pub fn Encoder.finish(move e: Encoder) -> Vec<u8> fails { image.Error } {
+    if e.y != e.h.to_u64() { fail image.Error.Malformed }
+    if e.held.len() > 0 {
+        let held = std.mem.replace<Vec<u8>>(mut e.held, [])
+        e.scan(held.view_of())
+    }
+    let tape = move e.tape
+    let dc0 = huff_spec(tape.dc[0])
+    let ac0 = huff_spec(tape.ac[0])
+    let dc1 = huff_spec(tape.dc[1])
+    let ac1 = huff_spec(tape.ac[1])
+    let out: Vec<u8> = Vec.with_capacity_u8(tape.values.len() + 4096)
+    emit_header(mut out, e.w, e.h, e.luma, e.chroma, if e.half { 0x22 } else { 0x11 }, dc0, ac0, dc1, ac1)
+    let writer = BitWriter { bytes: out, buffer: 0, count: 0, stage: [0u8; 16392], pos: 0 }
+    let luma_ac = encode_table_raw(ac0.counts[0..17], ac0.symbols)
+    let chroma_ac = encode_table_raw(ac1.counts[0..17], ac1.symbols)
+    let enc0 = HuffEnc { dc: encode_table_raw(dc0.counts[0..17], dc0.symbols), ac: luma_ac, fast: ac_fast_table(luma_ac) }
+    let enc1 = HuffEnc { dc: encode_table_raw(dc1.counts[0..17], dc1.symbols), ac: chroma_ac, fast: ac_fast_table(chroma_ac) }
+    replay(tape, mut writer, if e.half { 4 } else { 1 }, enc0, enc1)
+    finish_bits(mut writer)
+    push16(mut writer.bytes, 0xffd9)
+    writer.bytes
+}
+
+/// Only the last call can have rows that do not fill a block.
+priv fn Encoder.scan(mut e: Encoder, rows: [u8]) {
+    let h = (rows.len() / (e.w.to_u64() * 4)).to_u32()
+    if e.half {
+        let y_quant = quantizer(e.luma)
+        let c_quant = quantizer(e.chroma)
+        scan_420(rows, e.w, h, mut e.tape, mut e.preds, y_quant, c_quant, e.positions)
+    } else {
+        let y_quant = quantizer32(e.luma)
+        let c_quant = quantizer32(e.chroma)
+        scan_444(rows, e.w, h, mut e.tape, mut e.preds, y_quant, c_quant, e.positions)
+    }
 }
 
 @cold
-priv fn encode_420_edge_mcu(source: view image.Image, bx: u32, by: u32,
+priv fn encode_420_edge_mcu(source: [u8], w: u32, h: u32, bx: u32, by: u32,
     mut tape: Tape,
     mut preds: [i32; 3], y_quant: view Quantizer, c_quant: view Quantizer, positions: view [u64; 2048]) {
     let y_block = [0i16; 64]
@@ -659,8 +756,8 @@ priv fn encode_420_edge_mcu(source: view image.Image, bx: u32, by: u32,
     for i in 0..4u32 {
         let dx = (i & 1) * 8
         let dy = (i >> 1) * 8
-        tile_420(source, bx + dx, by + dy, (dy * 4 + dx / 2).to_u64(), mut y_block, mut cb_block, mut cr_block)
-        if bx + dx >= source.w || by + dy >= source.h {
+        tile_420(source, w, h, bx + dx, by + dy, (dy * 4 + dx / 2).to_u64(), mut y_block, mut cb_block, mut cr_block)
+        if bx + dx >= w || by + dy >= h {
             tape.dc[0][0] += 1
             tape.ac[0][0] += 1
             tape.active.push(0u64)
@@ -670,8 +767,8 @@ priv fn encode_420_edge_mcu(source: view image.Image, bx: u32, by: u32,
             preds[0] = record_block(mut tape, active, ws, preds[0], 0)
         }
     }
-    if by + 16 > source.h {
-        let filled = (source.h - by + 1) / 2 * 8
+    if by + 16 > h {
+        let filled = (h - by + 1) / 2 * 8
         for j in filled..64u32 {
             cb_block[j] = cb_block[j - 8]
             cr_block[j] = cr_block[j - 8]
@@ -683,25 +780,21 @@ priv fn encode_420_edge_mcu(source: view image.Image, bx: u32, by: u32,
     preds[2] = record_block(mut tape, acr, ws, preds[2], 1)
 }
 
-priv fn encode_420_scan(source: view image.Image,
-    mut tape: Tape, y_quant: view Quantizer, c_quant: view Quantizer) {
-    let mcu_x = ceil_div(source.w, 16)
-    let mcu_y = ceil_div(source.h, 16)
-    let preds = [0i32; 3]
+priv fn scan_420(pixels: [u8], w: u32, h: u32, mut tape: Tape, mut preds: [i32; 3],
+    y_quant: view Quantizer, c_quant: view Quantizer, positions: view [u64; 2048]) {
+    let mcu_x = ceil_div(w, 16)
+    let mcu_y = ceil_div(h, 16)
     let y0 = [0i16; 64]; let y1 = [0i16; 64]; let y2 = [0i16; 64]; let y3 = [0i16; 64]
     let cb_block = [0i16; 64]; let cr_block = [0i16; 64]
-    let positions = [0u64; 2048]
-    init_ac_positions(mut positions)
     let ws = [0i16; 256]
-    let pixels = source.pixels.view_of()
-    let stride = source.w.to_u64() * 4
+    let stride = w.to_u64() * 4
     for my in 0..mcu_y {
         let by = my * 16
-        let full_y = by + 16 <= source.h
+        let full_y = by + 16 <= h
         let row_base = by.to_u64() * stride
         for mx in 0..mcu_x {
             let bx = mx * 16
-            if full_y && bx + 16 <= source.w {
+            if full_y && bx + 16 <= w {
                 tile_420_mcu_interior(pixels, stride, row_base + bx.to_u64() * 4, mut y0, mut y1, mut y2, mut y3, mut cb_block, mut cr_block)
                 let a0 = fdct_quant_420(y0, mut ws, y_quant, positions)
                 let p0 = record_block(mut tape, a0, ws, preds[0], 0)
@@ -716,30 +809,27 @@ priv fn encode_420_scan(source: view image.Image,
                 let acr = fdct_quant_420(cr_block, mut ws, c_quant, positions)
                 preds[2] = record_block(mut tape, acr, ws, preds[2], 1)
             } else {
-                encode_420_edge_mcu(source, bx, by, mut tape, mut preds, y_quant, c_quant, positions)
+                encode_420_edge_mcu(pixels, w, h, bx, by, mut tape, mut preds, y_quant, c_quant, positions)
             }
         }
     }
 }
 
-priv fn encode_444_scan(source: view image.Image,
-    mut tape: Tape, y_quant: view Quantizer32, c_quant: view Quantizer32) {
-    let positions = [0u64; 2048]
-    init_ac_positions(mut positions)
-    let mcu_x = ceil_div(source.w, 8)
-    let mcu_y = ceil_div(source.h, 8)
-    let preds = [0i32; 3]
+priv fn scan_444(pixels: [u8], w: u32, h: u32, mut tape: Tape, mut preds: [i32; 3],
+    y_quant: view Quantizer32, c_quant: view Quantizer32, positions: view [u64; 2048]) {
+    let mcu_x = ceil_div(w, 8)
+    let mcu_y = ceil_div(h, 8)
     let y_block = [0i32; 64]
     let cb_block = [0i32; 64]
     let cr_block = [0i32; 64]
     let ws = [0i16; 256]
-    let pixels = source.pixels.view_of(); let stride = source.w.to_u64() * 4
+    let stride = w.to_u64() * 4
     for my in 0..mcu_y {
-        let by = my * 8; let full_y = by + 8 <= source.h; let row_base = by.to_u64() * stride
+        let by = my * 8; let full_y = by + 8 <= h; let row_base = by.to_u64() * stride
         for mx in 0..mcu_x {
             let bx = mx * 8
-            if full_y && bx + 8 <= source.w { tile_444_interior(pixels, stride, row_base + bx.to_u64() * 4, mut y_block, mut cb_block, mut cr_block) }
-            else { tile_at(source, bx, by, mut y_block, mut cb_block, mut cr_block) }
+            if full_y && bx + 8 <= w { tile_444_interior(pixels, stride, row_base + bx.to_u64() * 4, mut y_block, mut cb_block, mut cr_block) }
+            else { tile_at(pixels, w, h, bx, by, mut y_block, mut cb_block, mut cr_block) }
             let a0 = fdct_quant(y_block, mut ws, y_quant, positions)
             preds[0] = record_block(mut tape, a0, ws, preds[0], 0)
             let a1 = fdct_quant(cb_block, mut ws, c_quant, positions)
@@ -748,43 +838,4 @@ priv fn encode_444_scan(source: view image.Image,
             preds[2] = record_block(mut tape, a2, ws, preds[2], 1)
         }
     }
-}
-
-priv fn encode_with(source: view image.Image, quality: u32, subsampling: Subsampling) -> Vec<u8> fails { image.Error } {
-    if quality == 0 || quality > 100 || source.w > 65535 || source.h > 65535 { fail image.Error.Unsupported }
-    let _ = image.source_bytes(source, image.MAX_RASTER_PIXELS)?
-    let luma = scaled_quant(LUMA_QUANT, quality)
-    let chroma = scaled_quant(CHROMA_QUANT, quality)
-    let sampling: u8 = if subsampling is .Y420 { 0x22u8 } else { 0x11u8 }
-    let blocks = ceil_div(source.w, 8).to_u64() * ceil_div(source.h, 8).to_u64()
-    let tape = Tape {
-        active: Vec.with_capacity(blocks * 3 / (if subsampling is .Y420 { 2 } else { 1 }) + 1024),
-        values: Vec.with_capacity(blocks * 8),
-        dc: [[0; 257]; 2],
-        ac: [[0; 257]; 2],
-    }
-    if subsampling == .Y420 {
-        let y_quant = quantizer(luma)
-        let c_quant = quantizer(chroma)
-        encode_420_scan(source, mut tape, y_quant, c_quant)
-    } else {
-        let y_quant = quantizer32(luma)
-        let c_quant = quantizer32(chroma)
-        encode_444_scan(source, mut tape, y_quant, c_quant)
-    }
-    let dc0 = huff_spec(tape.dc[0])
-    let ac0 = huff_spec(tape.ac[0])
-    let dc1 = huff_spec(tape.dc[1])
-    let ac1 = huff_spec(tape.ac[1])
-    let out: Vec<u8> = Vec.with_capacity_u8(tape.values.len() + 4096)
-    emit_header(mut out, source.w, source.h, luma, chroma, sampling, dc0, ac0, dc1, ac1)
-    let writer = BitWriter { bytes: out, buffer: 0, count: 0, stage: [0u8; 16392], pos: 0 }
-    let luma_ac = encode_table_raw(ac0.counts[0..17], ac0.symbols)
-    let chroma_ac = encode_table_raw(ac1.counts[0..17], ac1.symbols)
-    let enc0 = HuffEnc { dc: encode_table_raw(dc0.counts[0..17], dc0.symbols), ac: luma_ac, fast: ac_fast_table(luma_ac) }
-    let enc1 = HuffEnc { dc: encode_table_raw(dc1.counts[0..17], dc1.symbols), ac: chroma_ac, fast: ac_fast_table(chroma_ac) }
-    replay(tape, mut writer, if subsampling == .Y420 { 4 } else { 1 }, enc0, enc1)
-    finish_bits(mut writer)
-    push16(mut writer.bytes, 0xffd9)
-    writer.bytes
 }

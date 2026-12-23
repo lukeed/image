@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { crc32 } from "node:zlib";
+import { crc32, deflateSync } from "node:zlib";
 
 import { Image, ImageError } from "../dist/index.js";
 import { Jpeg } from "../dist/jpeg.js";
@@ -47,6 +47,45 @@ function split(png: Uint8Array, size: number) {
 }
 
 /** The mean difference of the color channels. */
+function interlace({ data, width, height }: Pixels) {
+  let rows: number[] = [];
+  for (let [left, top, across, down] of [
+    [0, 0, 8, 8],
+    [4, 0, 8, 8],
+    [0, 4, 4, 8],
+    [2, 0, 4, 4],
+    [0, 2, 2, 4],
+    [1, 0, 2, 2],
+    [0, 1, 1, 2],
+  ] as const)
+    for (let y = top; y < height && left < width; y += down) {
+      rows.push(0);
+      for (let x = left; x < width; x += across) {
+        let at = (y * width + x) * 4;
+        rows.push(...data.subarray(at, at + 4));
+      }
+    }
+  let chunk = (name: string, body: Uint8Array) => {
+    let named = Buffer.concat([Buffer.from(name), body]);
+    let out = Buffer.alloc(body.length + 12);
+    out.writeUInt32BE(body.length);
+    out.set(named, 4);
+    out.writeUInt32BE(crc32(named), body.length + 8);
+    return out;
+  };
+  let head = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 0, 0, 1]);
+  head.writeUInt32BE(width);
+  head.writeUInt32BE(height, 4);
+  return new Uint8Array(
+    Buffer.concat([
+      Buffer.from("89504e470d0a1a0a", "hex"),
+      chunk("IHDR", head),
+      chunk("IDAT", deflateSync(Buffer.from(rows))),
+      chunk("IEND", new Uint8Array()),
+    ]),
+  );
+}
+
 function drift(a: Pixels, b: Pixels) {
   expect([a.width, a.height]).toEqual([b.width, b.height]);
   let total = 0;
@@ -222,6 +261,81 @@ test("a png with many small chunks", async () => {
   expect(image.convert(bytes, { to: "png", width: 90 })).toEqual(
     image.png(image.resize(source, { width: 90 })),
   );
+});
+
+test("an interlaced png gives the same pixels", () => {
+  for (let [width, height] of [
+    [1, 1],
+    [3, 5],
+    [301, 270],
+  ] as const) {
+    let source = picture(width, height, true);
+    let bytes = interlace(source);
+    expect(image.decode(bytes)).toEqual(source);
+    expect(image.convert(bytes, { to: "png" })).toEqual(image.png(source));
+  }
+});
+
+test("a png encoder that gets rows can change its mind", () => {
+  let width = 640;
+  let height = 480;
+  let noise = (from: number, to: number, alpha: number) => {
+    let source = picture(width, height);
+    for (let n = 0; n < source.data.length; n++) {
+      let y = Math.floor(n / 4 / width);
+      let busy = y >= from && y < to;
+      source.data[n] =
+        n % 4 < 3 ? (busy ? Math.imul(n, 0x9e3779b1) >>> 24 : 40) : 255;
+    }
+    if (alpha < height) source.data[alpha * width * 4 + 3] = 9;
+    return source;
+  };
+  for (let [from, to] of [
+    [0, height],
+    [0, 200],
+    [300, height],
+    [0, 0],
+  ] as const)
+    for (let alpha of [0, 250, height - 1, height]) {
+      let source = noise(from, to, alpha);
+      let whole = image.png(source);
+      let rows = image.convert(split(whole, 5000), { to: "png" });
+      expect(rows).toEqual(whole);
+      expect(image.decode(rows)).toEqual(source);
+    }
+});
+
+test("convert encodes the same bytes as the separate steps", () => {
+  let source = picture(330, 270, true);
+  let solid = picture(330, 270);
+  for (let from of [
+    image.png(source),
+    image.webp(source),
+    image.webp(source, { lossless: true }),
+    image.webp(solid),
+    image.jpeg(solid),
+  ]) {
+    let pixels = image.decode(from);
+    for (let size of [
+      { width: 330, height: 270 },
+      { width: 200 },
+      { width: 401, height: 500 },
+      { width: 330, height: 90 },
+      { width: 90, height: 270 },
+    ]) {
+      let small = image.resize(pixels, size);
+      expect(image.convert(from, { to: "png", ...size })).toEqual(
+        image.png(small),
+      );
+      expect(image.convert(from, { to: "webp", ...size })).toEqual(
+        image.webp(small),
+      );
+      for (let chroma of ["4:2:0", "4:4:4"] as const)
+        expect(image.convert(from, { to: "jpeg", chroma, ...size })).toEqual(
+          image.jpeg(small, { chroma }),
+        );
+    }
+  }
 });
 
 test("a progressive jpeg whose restart interval changes between scans", () => {

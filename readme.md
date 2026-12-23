@@ -11,7 +11,9 @@ let image = await Image.init();
 let output = image.convert(bytes, { to: "webp", width: 320 });
 ```
 
-`convert` keeps the pixels inside Wasm, so it needs much less memory than the separate steps. When it makes a PNG or JPEG smaller, it reads a few rows at a time and never holds the whole picture. An interlaced PNG still needs more. Use those when you want the pixels:
+`convert` works on a few rows at a time, from the input file to the output file, so it needs much less memory than the separate steps. Some jobs still need the whole picture: GIF, lossless WebP and interlaced PNG input, lossless WebP output, and a photo that has to be turned upright.
+
+Use the separate steps when you want the pixels:
 
 ```ts
 let photo = image.decode(bytes);
@@ -41,10 +43,10 @@ let output = jpeg.encode(pixels, { quality: 80 });
 | Import                 | Has                           |   Gzip |
 | ---------------------- | ----------------------------- | -----: |
 | `@lukeed/image`        | everything                    | 400 kB |
-| `@lukeed/image/jpeg`   | `inspect`, `decode`, `encode` |  65 kB |
-| `@lukeed/image/png`    | `inspect`, `decode`, `encode` | 143 kB |
-| `@lukeed/image/webp`   | `inspect`, `decode`, `encode` | 130 kB |
-| `@lukeed/image/resize` | `resize`                      |  38 kB |
+| `@lukeed/image/jpeg`   | `inspect`, `decode`, `encode` |  66 kB |
+| `@lukeed/image/png`    | `inspect`, `decode`, `encode` | 152 kB |
+| `@lukeed/image/webp`   | `inspect`, `decode`, `encode` | 129 kB |
+| `@lukeed/image/resize` | `resize`                      |  39 kB |
 
 Each one has its own copy of the shared code. If you need three or more, the full build is about the same size.
 

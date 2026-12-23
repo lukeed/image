@@ -6,7 +6,7 @@ namespace image
 pub enum PngConversion { Libpng, Pillow }
 
 @derive(Copy)
-priv struct PngLayout {
+pub struct PngLayout {
     depth: u32,
     color: u8,
     channels: u32,
@@ -643,48 +643,120 @@ pub fn png_decode(data: [u8], caps: Caps, conversion: PngConversion) -> Image fa
 
 priv fn png_decode_frame(data: [u8], header: Header, frame: PngFrame, caps: Caps, conversion: PngConversion) -> Image fails { Error } {
     let pixels: Vec<u8> = []
-    png_decode_frame_into(data, header, frame, caps, conversion, mut pixels, mut Whole {})?
+    png_decode_frame_into(data, header, frame, caps, conversion, mut pixels, mut Whole {}, true)?
     Image { w: header.w, h: header.h, pixels: move pixels }
 }
 
+/// The layout that the encoder writes.
+pub fn png_rgba_layout(rgb: bool) -> PngLayout {
+    PngLayout {
+        depth: 8, color: if rgb { 2 } else { 6 }, channels: if rgb { 3 } else { 4 },
+        conversion: .Libpng, transparent_gray: .None, transparent_rgb: .None,
+    }
+}
+
+/// Turns filtered rows into pixels, a few rows at a time.
+pub struct PngBand {
+    priv w: u32
+    priv h: u64
+    priv layout: PngLayout
+    priv stride: u64
+    priv most: u64
+    /// The first row holds the row above this band.
+    priv raw: Vec<u8>
+    priv rgba: Vec<u8>
+    priv have: u64
+    priv y: u64
+}
+
+pub fn PngBand.new(w: u32, h: u32, layout: PngLayout) -> PngBand {
+    let stride = png_row_bytes(w, layout.channels, layout.depth) + 1
+    let most = png_band_rows(h.to_u64(), stride)
+    PngBand {
+        w, h: h.to_u64(), layout, stride, most,
+        raw: Vec.filled((most + 1) * stride, 0), rgba: Vec.filled(most * w.to_u64() * 4, 0),
+        have: stride, y: 0,
+    }
+}
+
+priv fn png_band_rows(h: u64, stride: u64) -> u64 {
+    std.num.min<u64>(h, std.num.max<u64>(16, 65536 / stride / 8 * 8))
+}
+
+/// Takes the next filtered bytes. Returns false if a row is wrong.
+pub fn PngBand.push<S: Rows>(mut b: PngBand, bytes: [u8], colors: [u32], mut sink: S) -> bool {
+    let at: u64 = 0
+    while at < bytes.len() && b.y < b.h {
+        let rows = std.num.min<u64>(b.most, b.h - b.y)
+        let end = (rows + 1) * b.stride
+        let n = std.num.min<u64>(end - b.have, bytes.len() - at)
+        let raw = b.raw.view_of_mut()
+        let _ = std.slice.copy_bytes(mut raw[b.have..b.have + n], bytes[at..at + n])
+        b.have += n; at += n
+        if b.have < end { continue }
+        let pixels = b.rgba.view_of_mut()
+        let from = b.stride
+        let pass = PngPass { x0: 0, y0: 0, dx: 1, dy: 1, w: b.w, h: rows.to_u32(), joined: b.y > 0 }
+        let fine = try { png_decode_pass(mut raw, mut from, pass, b.w, b.layout, colors, mut pixels)?; true } catch { _ => false }
+        if !fine { return false }
+        Rows.push(mut sink, b.rgba[0..rows * b.w.to_u64() * 4])
+        let above = b.raw.view_of_mut()
+        copy_row_nonoverlap(mut above, rows * b.stride, 0, b.stride)
+        b.have = b.stride
+        b.y += rows
+    }
+    true
+}
+
 /// Decodes a few rows at a time into `sink`. Returns false if the caller must try the whole picture.
-priv fn png_stream<S: Rows>(data: [u8], move feed: png.Feed, expected: u64, chunks: u64, header: Header, layout: PngLayout, colors: [u32], mut sink: S) -> bool {
-    let stride = png_row_bytes(header.w, layout.channels, layout.depth) + 1
-    let height = header.h.to_u64()
-    let most = std.num.min<u64>(height, std.num.max<u64>(16, 65536 / stride / 8 * 8))
-    // The first row holds the row above this band.
-    let raw: Vec<u8> = Vec.filled((most + 1) * stride, 0)
-    let rgba: Vec<u8> = Vec.filled(most * header.w.to_u64() * 4, 0)
-    let have = stride
+pub fn png_stream<S: Rows>(data: [u8], move feed: png.Feed, expected: u64, chunks: u64, w: u32, h: u32, layout: PngLayout, colors: [u32], mut sink: S) -> bool {
+    let band = PngBand.new(w, h, layout)
+    png.inflate_window(data, move feed, expected, chunks, { bytes => band.push(bytes, colors, mut sink) })
+}
+
+/// Decodes the seven passes of an interlaced picture without all of their filtered rows in memory.
+priv fn png_weave(data: [u8], move feed: png.Feed, expected: u64, chunks: u64, header: Header, layout: PngLayout, colors: [u32], mut pixels: [u8]) -> bool {
+    let size: u64 = 0
+    for base in ADAM7 {
+        let (w, h) = pass_size(header.w, header.h, base.x0, base.y0, base.dx, base.dy)
+        let stride = png_row_bytes(w, layout.channels, layout.depth) + 1
+        size = std.num.max<u64>(size, (png_band_rows(h.to_u64(), stride) + 1) * stride)
+    }
+    let raw: Vec<u8> = Vec.filled(size, 0)
+    let turn: u64 = 0
     let y: u64 = 0
+    let have: u64 = 0
     png.inflate_window(data, move feed, expected, chunks, { bytes =>
         let at: u64 = 0
         let fine = true
-        while fine && at < bytes.len() && y < height {
-            let rows = std.num.min<u64>(most, height - y)
+        while fine && at < bytes.len() && turn < 7 {
+            let base = ADAM7[turn]
+            let (w, h) = pass_size(header.w, header.h, base.x0, base.y0, base.dx, base.dy)
+            if w == 0 || y == h.to_u64() { turn += 1; y = 0; have = 0; continue }
+            let stride = png_row_bytes(w, layout.channels, layout.depth) + 1
+            if have == 0 { have = stride }
+            let rows = std.num.min<u64>(png_band_rows(h.to_u64(), stride), h.to_u64() - y)
             let end = (rows + 1) * stride
             let n = std.num.min<u64>(end - have, bytes.len() - at)
             let _ = std.slice.copy_bytes(mut raw[have..have + n], bytes[at..at + n])
             have += n; at += n
             if have < end { continue }
             let slice = raw.view_of_mut()
-            let pixels = rgba.view_of_mut()
             let from = stride
-            let pass = PngPass { x0: 0, y0: 0, dx: 1, dy: 1, w: header.w, h: rows.to_u32(), joined: y > 0 }
+            let pass = PngPass { w, h: rows.to_u32(), y0: base.y0 + y.to_u32() * base.dy, joined: y > 0, ..base }
             fine = try { png_decode_pass(mut slice, mut from, pass, header.w, layout, colors, mut pixels)?; true } catch { _ => false }
-            if fine {
-                Rows.push(mut sink, rgba[0..rows * header.w.to_u64() * 4])
-                let above = raw.view_of_mut()
-                copy_row_nonoverlap(mut above, rows * stride, 0, stride)
-                have = stride
-                y += rows
-            }
+            let above = raw.view_of_mut()
+            copy_row_nonoverlap(mut above, rows * stride, 0, stride)
+            have = stride
+            y += rows
         }
         fine
     })
 }
 
-priv fn png_decode_frame_into<S: Rows>(data: [u8], header: Header, frame: PngFrame, caps: Caps, conversion: PngConversion, mut out: Vec<u8>, mut sink: S) fails { Error } {
+/// `windowed` allows the paths that never hold all the filtered rows. They reject a few streams
+/// that the other path accepts, so a failure there starts again without them.
+priv fn png_decode_frame_into<S: Rows>(data: [u8], header: Header, frame: PngFrame, caps: Caps, conversion: PngConversion, mut out: Vec<u8>, mut sink: S, windowed: bool) fails { Error } {
     if header.w == 0 || header.h == 0 || header.w > 0x7fff_ffff || header.h > 0x7fff_ffff { fail Error.Malformed }
     let rgba_bytes = pixel_bytes(header.w, header.h, caps.max_pixels)?
     let depth = frame.depth.to_u32()
@@ -749,7 +821,8 @@ priv fn png_decode_frame_into<S: Rows>(data: [u8], header: Header, frame: PngFra
     }
     let layout = PngLayout { depth, color, channels, conversion, transparent_gray, transparent_rgb }
     let colors = palette_packed[0..palette_entries]
-    let live = interlace == 0 && Rows.open(mut sink, header.w, header.h)
+    let live = windowed && interlace == 0 && Rows.open(mut sink, header.w, header.h)
+    let weave = windowed && interlace == 1
     let packed = first.len
     let idat = data[first.payload..first.payload + first.len]
     let idat_spill: Vec<u8> = []
@@ -773,7 +846,7 @@ priv fn png_decode_frame_into<S: Rows>(data: [u8], header: Header, frame: PngFra
             // The hard row budget applies to compressed staging as well.
             if chunk.len > PNG_MAX_IDAT_BYTES - packed { fail Error.Malformed }
             packed += chunk.len
-            if live { continue }
+            if live || weave { continue }
             if !spilled {
                 let max_extra = if caps.max_chunks > chunks { caps.max_chunks - chunks } else { 0 }
                 let want = png_sum_idat_len(data, at, packed, PNG_MAX_IDAT_BYTES, max_extra)
@@ -791,11 +864,22 @@ priv fn png_decode_frame_into<S: Rows>(data: [u8], header: Header, frame: PngFra
             if critical { fail Error.Unsupported }
         }
     }
-    if live {
-        let feed = png.Feed { at: first.payload, left: first.len, rest: packed }
-        if png_stream(data, move feed, expected, caps.max_chunks, header, layout, colors, mut sink) { return }
-        Rows.drop(mut sink)
-        return png_decode_frame_into(data, header, frame, caps, conversion, mut out, mut Whole {})?
+    if live || weave {
+        if live {
+            let feed = png.Feed { at: first.payload, left: first.len, rest: packed }
+            if png_stream(data, move feed, expected, caps.max_chunks, header.w, header.h, layout, colors, mut sink) { return }
+            Rows.drop(mut sink)
+        } else {
+            let done = try {
+                image_try_write_out_u8(rgba_bytes, mut out, { mut pixels =>
+                    let feed = png.Feed { at: first.payload, left: first.len, rest: packed }
+                    if png_weave(data, move feed, expected, caps.max_chunks, header, layout, colors, mut pixels) { .Ok(()) } else { .Err(.Malformed) }
+                })?
+                true
+            } catch { _ => false }
+            if done { return }
+        }
+        return png_decode_frame_into(data, header, frame, caps, conversion, mut out, mut sink, false)?
     }
     let zbytes: [u8] = if spilled { idat_spill.view_of() } else { idat }
     let direct = interlace == 0 && depth == 8 && (color == 6 || (color == 2 && transparent_rgb is .None))

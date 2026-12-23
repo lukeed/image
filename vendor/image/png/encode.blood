@@ -24,20 +24,26 @@ priv fn chunk(mut out: Vec<u8>, name: [u8; 4], data: [u8]) {
 /// per-stratum jitter so row-periodic images cannot alias onto the sample.
 priv fn sample_is_photo(pixels: [u8], row: u64, h: u64, stride: u64, rgb: bool, mut row_tmp: [u8]) -> bool {
     if h == 0 || stride < 4 { return false }
-    let sample_rows = std.num.min<u64>(h, 32)
-    let per_row = std.num.max<u64>(1, (2048 + sample_rows - 1) / sample_rows)
+    let rows = sample_rows(h)
     let sampler = ResidualSampler.new()
-    for k in 0..sample_rows {
-        let lo = (k * h) / sample_rows
-        let hi = ((k + 1) * h) / sample_rows
-        let span = std.num.max<u64>(1, hi - lo)
-        let y = lo + ((k * 29 + 7) % span)
+    for k in 0..rows {
+        let y = sample_row(k, h)
         let start = y * row
         let top = if y == 0 { 0 } else { start - row }
         filter_row(pixels[start..start + row], pixels[top..start], rgb, mut row_tmp[0..stride])
-        sampler.feed(row_tmp[0..stride], per_row)
+        sampler.feed(row_tmp[0..stride], sample_size(rows))
     }
     sampler.is_photo()
+}
+
+priv fn sample_rows(h: u64) -> u64 { std.num.min<u64>(h, 32) }
+
+priv fn sample_size(rows: u64) -> u64 { std.num.max<u64>(1, (2048 + rows - 1) / rows) }
+
+priv fn sample_row(k: u64, h: u64) -> u64 {
+    let rows = sample_rows(h)
+    let from = (k * h) / rows
+    from + ((k * 29 + 7) % std.num.max<u64>(1, ((k + 1) * h) / rows - from))
 }
 
 /// Incremental replay of `photo_residuals`'s exact 1D 2048-sample 3-byte word
@@ -106,119 +112,6 @@ priv fn ExactPhotoGate.feed_block(mut g: ExactPhotoGate, block: [u8], base: u64)
     g.matches.to_u64() * 3 < g.total
 }
 
-/// Stream filtered rows through a single L2-resident 65,535-byte block buffer
-/// straight into the final PNG buffer, keeping histogramming, Huffman emission,
-/// Adler-32 and IDAT CRC-32 cache-hot with zero full-frame intermediate copies.
-@overflow(wrap)
-priv fn encode_photo_stream(pixels: [u8], w: u32, h: u32, row: u64, stride: u64, raw_size: u64, rgb: bool, mut row_tmp: [u8]) -> Option<Vec<u8>> {
-    let h64 = h.to_u64()
-    let blocks = (raw_size + ZLIB_BLOCK_SIZE - 1) / ZLIB_BLOCK_SIZE
-    // 8 sig + 25 IHDR + 8 IDAT hdr + 2 zlib hdr + body + 4 adler + 4 crc + 12 IEND + pad.
-    let cap = 43 + raw_size + blocks * 6 + 64
-    let out: Vec<u8> = Vec.filled(cap, 0)
-    let block_buf: Vec<u8> = Vec.filled(ZLIB_BLOCK_SIZE, 0)
-    let scratch = HuffScratch.new()
-    let gate = ExactPhotoGate.new(raw_size)
-    let aborted = false
-    let final_len: u64 = 0
-    {
-        let os = out.view_of_mut()
-        let bs = block_buf.view_of_mut()
-        // PNG signature (0..8)
-        let sig = b"\x89PNG\r\n\x1a\n"
-        for i in 0..8u64 { os[i] = sig[i] }
-        // IHDR length = 13 (8..12) + "IHDR" (12..16) + payload (16..29) + CRC (29..33)
-        os[11] = 13
-        os[12] = 73; os[13] = 72; os[14] = 68; os[15] = 82
-        std.bytes.store_u32_le_slice(mut os, 16, w.swap_bytes())
-        std.bytes.store_u32_le_slice(mut os, 20, h.swap_bytes())
-        os[24] = 8
-        os[25] = if rgb { 2 } else { 6 }
-        let ihdr_crc = std.hash.crc32(os[12..29])
-        std.bytes.store_u32_le_slice(mut os, 29, ihdr_crc.swap_bytes())
-        // IDAT tag (37..41); length at 33..37 is backfilled once compressed.
-        os[37] = 73; os[38] = 68; os[39] = 65; os[40] = 84
-        // zlib header (41..43)
-        os[41] = 0x78; os[42] = 0x01
-
-        let crc = crc32_from(0, os[37..43])
-        let crc_at: u64 = 43
-        let writer = FastWriter { pos: 43, acc: 0, used: 0 }
-        let adler_a: u32 = 1
-        let adler_b: u32 = 0
-        let fill: u64 = 0
-        let emitted: u64 = 0
-        let hint: u8 = 3u8
-
-        for y in 0..h64 {
-            let start = y * row
-            let top = if y == 0 { 0 } else { start - row }
-            let room = ZLIB_BLOCK_SIZE - fill
-            if stride <= room {
-                hint = filter_row_hint(pixels[start..start + row], pixels[top..start], rgb, hint, mut bs[fill..fill + stride])
-                fill += stride
-                if fill == ZLIB_BLOCK_SIZE {
-                    if !gate.feed_block(bs[0..ZLIB_BLOCK_SIZE], emitted) { aborted = true; break }
-                    emitted += ZLIB_BLOCK_SIZE
-                    let (na, nb) = adler32_update(adler_a, adler_b, bs[0..ZLIB_BLOCK_SIZE])
-                    adler_a = na; adler_b = nb
-                    emit_photo_block(bs[0..ZLIB_BLOCK_SIZE], emitted == raw_size, mut scratch, mut writer, mut os)
-                    crc = crc32_from(crc, os[crc_at..writer.pos])
-                    crc_at = writer.pos
-                    fill = 0
-                }
-            } else {
-                hint = filter_row_hint(pixels[start..start + row], pixels[top..start], rgb, hint, mut row_tmp[0..stride])
-                let rpos: u64 = 0
-                while rpos < stride {
-                    let take = std.num.min<u64>(stride - rpos, ZLIB_BLOCK_SIZE - fill)
-                    copy_bytes_slice(mut bs, fill, row_tmp, rpos, take)
-                    fill += take
-                    rpos += take
-                    if fill == ZLIB_BLOCK_SIZE {
-                        if !gate.feed_block(bs[0..ZLIB_BLOCK_SIZE], emitted) { aborted = true; break }
-                        emitted += ZLIB_BLOCK_SIZE
-                        let (na, nb) = adler32_update(adler_a, adler_b, bs[0..ZLIB_BLOCK_SIZE])
-                        adler_a = na; adler_b = nb
-                        emit_photo_block(bs[0..ZLIB_BLOCK_SIZE], emitted == raw_size, mut scratch, mut writer, mut os)
-                        crc = crc32_from(crc, os[crc_at..writer.pos])
-                        crc_at = writer.pos
-                        fill = 0
-                    }
-                }
-                if aborted { break }
-            }
-        }
-        if !aborted && fill > 0 {
-            if !gate.feed_block(bs[0..fill], emitted) { aborted = true }
-        }
-        if !aborted && fill > 0 {
-            let (na, nb) = adler32_update(adler_a, adler_b, bs[0..fill])
-            adler_a = na; adler_b = nb
-            emit_photo_block(bs[0..fill], true, mut scratch, mut writer, mut os)
-        }
-        if !aborted {
-        fast_align(mut writer, mut os)
-        let adler = (adler_b << 16) | adler_a
-        std.bytes.store_u32_le_slice(mut os, writer.pos, adler.swap_bytes())
-        let idat_end = writer.pos + 4
-        crc = crc32_from(crc, os[crc_at..idat_end])
-        let idat_len = (idat_end - 41).to_u32()
-        std.bytes.store_u32_le_slice(mut os, 33, idat_len.swap_bytes())
-        std.bytes.store_u32_le_slice(mut os, idat_end, crc.swap_bytes())
-        // IEND chunk (12 bytes; CRC-32 of "IEND" is 0xae426082).
-        let iend = idat_end + 4
-        os[iend] = 0; os[iend + 1] = 0; os[iend + 2] = 0; os[iend + 3] = 0
-        os[iend + 4] = 73; os[iend + 5] = 69; os[iend + 6] = 78; os[iend + 7] = 68
-        os[iend + 8] = 0xae; os[iend + 9] = 0x42; os[iend + 10] = 0x60; os[iend + 11] = 0x82
-        final_len = iend + 12
-        }
-    }
-    if aborted { return .None }
-    out.truncate(final_len)
-    .Some(out)
-}
-
 /// 4-way unrolled opacity check: every fourth byte is 255 iff all four lanes' alpha bytes are 255.
 priv fn pixels_opaque(pixels: [u8]) -> bool {
     let n = pixels.len()
@@ -248,46 +141,111 @@ priv fn pixels_opaque(pixels: [u8]) -> bool {
 
 /// Encode RGBA8, storing RGB8 when every alpha sample is 255.
 pub fn encode(source: view image.Image) -> Vec<u8> fails { image.Error } {
-    let w = source.w
-    let h = source.h
     let _ = image.source_bytes(source, image.MAX_RASTER_PIXELS)?
-    let rgb = pixels_opaque(source.pixels.view_of())
-    let row = w.to_u64() * 4
+    let e = Encoder.new(source.w, source.h)?
+    e.push(source.pixels.view_of())
+    e.finish()?
+}
+
+/// Encodes rows as they arrive. It starts as if the picture is an opaque photo, which needs no
+/// more than one block in memory. If a later row proves that wrong, it reads its own output back.
+pub struct Encoder {
+    priv w: u32
+    priv h: u32
+    priv rgb: bool
+    priv photo: bool
+    priv y: u64
+    priv row: u64
+    priv stride: u64
+    priv size: u64
+    priv hint: u8
+    priv above: Vec<u8>
+    priv line: Vec<u8>
+    priv raw: Vec<u8>
+    priv stream: Vec<PhotoStream>
+    priv broken: bool
+}
+
+pub fn Encoder.new(w: u32, h: u32) -> Encoder fails { image.Error } {
+    if w == 0 || h == 0 { fail image.Error.Unsupported }
+    let _ = image.pixel_bytes(w, h, image.MAX_RASTER_PIXELS)?
+    Encoder.start(w, h, true)?
+}
+
+priv fn filtered(w: u32, h: u32, rgb: bool) -> (u64, u64) fails { image.Error } {
     let stride = 1 + w.to_u64() * (if rgb { 3 } else { 4 })
-    let raw_size = stride * h.to_u64()
-    if raw_size > 268_435_456 { fail image.Error.PixelLimit { w, h } }
-    if raw_size >= ZLIB_BLOCK_SIZE {
-        let row_tmp: Vec<u8> = Vec.filled(stride, 0)
-        let rt = row_tmp.view_of_mut()
-        if sample_is_photo(source.pixels.view_of(), row, h.to_u64(), stride, rgb, mut rt) {
-            if encode_photo_stream(source.pixels.view_of(), w, h, row, stride, raw_size, rgb, mut rt) is .Some(png) {
-                return png
-            }
-        }
+    let size = stride * h.to_u64()
+    if size > 268_435_456 { fail image.Error.PixelLimit { w, h } }
+    (stride, size)
+}
+
+priv fn Encoder.start(w: u32, h: u32, rgb: bool) -> Encoder fails { image.Error } {
+    let (stride, size) = filtered(w, h, rgb)?
+    let photo = size >= ZLIB_BLOCK_SIZE
+    Encoder {
+        w, h, rgb, photo, y: 0, row: w.to_u64() * 4, stride, size,
+        hint: if photo { 3 } else { 2 },
+        above: [], line: Vec.filled(stride, 0),
+        raw: if photo { [] } else { Vec.filled(size, 0) },
+        stream: if photo { [PhotoStream.new(w, h, rgb, size)] } else { [] },
+        broken: false,
     }
-    let raw: Vec<u8> = Vec.filled(raw_size, 0)
-    let hint: u8 = 2u8
-    let px = source.pixels.view_of()
-    for y in 0..h.to_u64() {
-        let start = y * row
-        let cur = px[start..start + row]
-        if y > 0u64 {
-            let up = px[start - row..start]
-            let tag = try_same_row_tag(cur, up, rgb)
-            if tag != 255u8 {
-                raw[y * stride] = tag
-                hint = tag
-                continue
-            }
-            let dst = raw.slice_mut(y * stride, (y + 1) * stride)
-            hint = filter_row_hint(cur, up, rgb, hint, mut dst)
-        } else {
-            let dst = raw.slice_mut(0u64, stride)
-            hint = filter_row_hint(cur, px[0..0], rgb, hint, mut dst)
-        }
+}
+
+/// Takes the next RGBA rows, any number of them.
+pub fn Encoder.push(mut e: Encoder, rows: [u8]) {
+    if e.broken || rows.len() == 0 { return }
+    if e.rgb && !pixels_opaque(rows) { e.restart(false) }
+    if e.photo && e.y == 0 && rows.len() == e.row * e.h.to_u64() {
+        let line = e.line.view_of_mut()
+        if !sample_is_photo(rows, e.row, e.h.to_u64(), e.stride, e.rgb, mut line) { e.flatten() }
     }
-    let compressed = compress_rows(move raw)
+    let above = std.mem.replace<Vec<u8>>(mut e.above, [])
+    let at: u64 = 0
+    while at + e.row <= rows.len() && e.y < e.h.to_u64() && !e.broken {
+        let up = if at == 0 { above.view_of() } else { rows[at - e.row..at] }
+        let cur = rows[at..at + e.row]
+        if e.photo { e.press(cur, up) } else { e.collect(cur, up) }
+        e.y += 1
+        at += e.row
+        if e.photo && e.stream[0].flat { e.restart(e.rgb) }
+    }
+    above.clear()
+    if at > 0 { above.push_bytes(rows[at - e.row..at]) }
+    e.above = move above
+}
+
+/// Call this after the last row.
+pub fn Encoder.finish(move e: Encoder) -> Vec<u8> fails { image.Error } {
+    if e.y != e.h.to_u64() { fail image.Error.Malformed }
+    if e.photo {
+        let s = e.stream.pop() ?? fail image.Error.Malformed
+        s.close()
+        if !s.flat {
+            let out = move s.out
+            let size = out.len() - 41
+            let head = out.view_of_mut()
+            std.bytes.store_u32_le_slice(mut head, 33, size.to_u32().swap_bytes())
+            push32(mut out, s.crc.to_u64())
+            chunk(mut out, b"IEND", [])
+            return out
+        }
+        e.stream.push(move s)
+        e.restart(e.rgb)
+    }
+    if e.broken {
+        let _ = filtered(e.w, e.h, false)?
+        fail image.Error.Malformed
+    }
+    let compressed = compress_rows(move e.raw)
     let out: Vec<u8> = Vec.with_capacity_u8(compressed.len() + CONTAINER_BYTES)
+    head(mut out, e.w, e.h, e.rgb)
+    chunk(mut out, b"IDAT", compressed)
+    chunk(mut out, b"IEND", [])
+    out
+}
+
+priv fn head(mut out: Vec<u8>, w: u32, h: u32, rgb: bool) {
     out.push_bytes(b"\x89PNG\r\n\x1a\n")
     let ihdr = [0u8; 13]
     std.bytes.store_u32_le_slice(mut ihdr, 0, w.swap_bytes())
@@ -295,7 +253,152 @@ pub fn encode(source: view image.Image) -> Vec<u8> fails { image.Error } {
     ihdr[8] = 8
     ihdr[9] = if rgb { 2 } else { 6 }
     chunk(mut out, b"IHDR", ihdr)
-    chunk(mut out, b"IDAT", compressed)
-    chunk(mut out, b"IEND", [])
-    out
+}
+
+/// Keeps the filtered rows for the compressor that searches for repeats.
+priv fn Encoder.flatten(mut e: Encoder) {
+    e.photo = false
+    e.hint = 2
+    e.stream = []
+    e.raw = Vec.filled(e.size, 0)
+}
+
+/// Starts again without color type RGB, or without the photo stream, and moves the rows over.
+priv fn Encoder.restart(mut e: Encoder, rgb: bool) {
+    let next = try { Encoder.start(e.w, e.h, rgb)? } catch { _ => { e.broken = true; return } }
+    if rgb == e.rgb { next.flatten() }
+    let old = std.mem.replace<Encoder>(mut e, move next)
+    if old.y > 0 && !old.replay(mut e) { e.broken = true }
+}
+
+/// Reads the rows so far back from the output, and passes them to `sink`.
+priv fn Encoder.replay(mut e: Encoder, mut sink: Encoder) -> bool {
+    let layout = image.png_rgba_layout(e.rgb)
+    let h = e.y.to_u32()
+    let expected = e.y * e.stride
+    if !e.photo {
+        let band = image.PngBand.new(e.w, h, layout)
+        return band.push(e.raw[0..expected], [], mut sink)
+    }
+    e.stream[0].close()
+    let size = e.stream[0].out.len() - 41
+    image.png_stream(e.stream[0].out.view_of(), Feed { at: 41, left: size, rest: size }, expected, 0xffff_ffff, e.w, h, layout, [], mut sink)
+}
+
+impl image.Rows for Encoder {
+    fn open(mut _e: Encoder, _w: u32, _h: u32) -> bool { true }
+    fn push(mut e: Encoder, rows: [u8]) { e.push(rows) }
+    fn drop(mut e: Encoder) { e.broken = true }
+}
+
+priv fn Encoder.collect(mut e: Encoder, cur: [u8], up: [u8]) {
+    let at = e.y * e.stride
+    if e.y > 0 {
+        let tag = try_same_row_tag(cur, up, e.rgb)
+        if tag != 255 {
+            e.raw[at] = tag
+            e.hint = tag
+            return
+        }
+    }
+    let dst = e.raw.slice_mut(at, at + e.stride)
+    e.hint = filter_row_hint(cur, up, e.rgb, e.hint, mut dst)
+}
+
+priv fn Encoder.press(mut e: Encoder, cur: [u8], up: [u8]) {
+    let line = e.line.view_of_mut()
+    if e.stream[0].wants(e.y) {
+        filter_row(cur, up, e.rgb, mut line)
+        e.stream[0].sample(e.line.view_of())
+    }
+    let fresh = e.line.view_of_mut()
+    e.hint = filter_row_hint(cur, up, e.rgb, e.hint, mut fresh)
+    e.stream[0].push(e.line.view_of())
+}
+
+/// Compresses filtered rows in blocks of literals, without a search for repeats. This makes the
+/// file of a photo no larger. `flat` turns true when the rows repeat too much for that.
+priv struct PhotoStream {
+    h: u64
+    size: u64
+    flat: bool
+    sampler: ResidualSampler
+    turn: u64
+    gate: ExactPhotoGate
+    scratch: HuffScratch
+    writer: FastWriter
+    stage: Vec<u8>
+    block: Vec<u8>
+    fill: u64
+    sent: u64
+    a: u32
+    b: u32
+    crc: u32
+    out: Vec<u8>
+}
+
+priv fn PhotoStream.new(w: u32, h: u32, rgb: bool, size: u64) -> PhotoStream {
+    let out: Vec<u8> = Vec.with_capacity_u8(size / 2 + 1024)
+    head(mut out, w, h, rgb)
+    push32(mut out, 0)
+    out.push_bytes(b"IDAT")
+    out.push(0x78)
+    out.push(0x01)
+    PhotoStream {
+        h: h.to_u64(), size, flat: false, sampler: ResidualSampler.new(), turn: 0,
+        gate: ExactPhotoGate.new(size), scratch: HuffScratch.new(),
+        writer: FastWriter { pos: 0, acc: 0, used: 0 },
+        stage: Vec.filled(ZLIB_BLOCK_SIZE + 512, 0), block: Vec.filled(ZLIB_BLOCK_SIZE, 0),
+        fill: 0, sent: 0, a: 1, b: 0, crc: crc32_from(0, out[37..43]), out: move out,
+    }
+}
+
+/// True for the rows that `sample_is_photo` looks at.
+priv fn PhotoStream.wants(s: view PhotoStream, y: u64) -> bool {
+    s.turn < sample_rows(s.h) && y == sample_row(s.turn, s.h)
+}
+
+priv fn PhotoStream.sample(mut s: PhotoStream, line: [u8]) {
+    let rows = sample_rows(s.h)
+    s.sampler.feed(line, sample_size(rows))
+    s.turn += 1
+    if s.sampler.is_flat(s.turn, rows) { s.flat = true }
+}
+
+@overflow(wrap)
+priv fn PhotoStream.push(mut s: PhotoStream, line: [u8]) {
+    let at: u64 = 0
+    while at < line.len() {
+        let n = std.num.min<u64>(line.len() - at, ZLIB_BLOCK_SIZE - s.fill)
+        let block = s.block.view_of_mut()
+        copy_bytes_slice(mut block, s.fill, line, at, n)
+        s.fill += n; at += n
+        if s.fill == ZLIB_BLOCK_SIZE { s.flush(s.sent + s.fill == s.size) }
+    }
+}
+
+@overflow(wrap)
+priv fn PhotoStream.flush(mut s: PhotoStream, last: bool) {
+    let block = s.block[0..s.fill]
+    if s.fill > 0 && !s.gate.feed_block(block, s.sent) { s.flat = true }
+    let (a, b) = adler32_update(s.a, s.b, block)
+    s.a = a; s.b = b
+    let stage = s.stage.view_of_mut()
+    emit_photo_block(block, last, mut s.scratch, mut s.writer, mut stage)
+    if last {
+        fast_align(mut s.writer, mut stage)
+        std.bytes.store_u32_le_slice(mut stage, s.writer.pos, ((b << 16) | a).swap_bytes())
+        s.writer.pos += 4
+    }
+    let fresh = s.stage[0..s.writer.pos]
+    s.crc = crc32_from(s.crc, fresh)
+    s.out.push_bytes(fresh)
+    s.writer.pos = 0
+    s.sent += s.fill
+    s.fill = 0
+}
+
+/// Ends the zlib stream, which can be before the last row.
+priv fn PhotoStream.close(mut s: PhotoStream) {
+    if s.sent < s.size { s.flush(true) }
 }

@@ -1,97 +1,123 @@
 namespace vp8
 
 /// The 4:2:0 planes of an image, padded to whole macroblocks.
-struct Planes {
-    y: Vec<u8>,
-    u: Vec<u8>,
-    v: Vec<u8>,
-    cols: u64,
-    rows: u64,
+pub struct Planes {
+    y: Vec<u8>
+    u: Vec<u8>
+    v: Vec<u8>
+    cols: u64
+    rows: u64
+    w: u64
+    h: u64
+    taken: u64
+    held: Vec<u8>
 }
 
-/// Converts RGBA to video-range BT.601. Color under a fully transparent pixel is lost.
+pub fn Planes.new(w: u32, h: u32) -> Planes {
+    let cols = (w.to_u64() + 15) / 16
+    let rows = (h.to_u64() + 15) / 16
+    Planes {
+        y: Vec.zeroed_u8(cols * rows * 256), u: Vec.zeroed_u8(cols * rows * 64), v: Vec.zeroed_u8(cols * rows * 64),
+        cols, rows, w: w.to_u64(), h: h.to_u64(), taken: 0, held: [],
+    }
+}
+
+/// Converts RGBA rows to video-range BT.601. Color under a fully transparent pixel is lost.
 @overflow(wrap)
-fn Planes.new(src: [u8], w: u64, h: u64, opaque: bool) -> Planes {
-    let cols = (w + 15) / 16
-    let rows = (h + 15) / 16
-    let stride = cols * 16
-    let half = cols * 8
-    let y: Vec<u8> = Vec.zeroed_u8(stride * rows * 16)
-    let u: Vec<u8> = Vec.zeroed_u8(half * rows * 8)
-    let v: Vec<u8> = Vec.zeroed_u8(half * rows * 8)
-    for row in 0..h {
-        let from = row * w * 4
-        let to = row * stride
+pub fn Planes.push(mut p: Planes, src: [u8], opaque: bool) {
+    let row = p.w * 4
+    let count = std.num.min(src.len() / row, p.h - p.taken)
+    let stride = p.cols * 16
+    let w = p.w
+    for n in 0..count {
+        let from = n * row
+        let to = (p.taken + n) * stride
         let last: u8 = 128
         for x in 0..w {
             let at = from + x * 4
             if opaque || src[at + 3] != 0 {
                 last = ((16839 * src[at].to_u32() + 33059 * src[at + 1].to_u32() + 6420 * src[at + 2].to_u32() + 1081344) >> 16).to_u8()
             }
-            y[to + x] = last
+            p.y[to + x] = last
         }
-        for x in w..stride { y[to + x] = last }
+        for x in w..stride { p.y[to + x] = last }
     }
-    for row in h..rows * 16 {
-        for x in 0..stride { y[row * stride + x] = y[(h - 1) * stride + x] }
+    let at: u64 = 0
+    if p.held.len() > 0 && count > 0 {
+        let held = std.mem.replace<Vec<u8>>(mut p.held, [])
+        p.pair(held, src[0..row], p.taken / 2, false)
+        at = 1
     }
-    let high = (h + 1) / 2
-    let wide = (w + 1) / 2
-    for row in 0..high {
-        let above = row * 2 * w * 4
-        let below = std.num.min(row * 2 + 1, h - 1) * w * 4
-        let to = row * half
-        let cb: u8 = 128
-        let cr: u8 = 128
-        for x in 0..wide {
-            let a = x * 8
-            let b = std.num.min(x * 2 + 1, w - 1) * 4
-            let r: i32 = 0
-            let g: i32 = 0
-            let c: i32 = 0
-            let found = true
-            if opaque {
-                r = (src[above + a].to_u32() + src[above + b].to_u32() + src[below + a].to_u32() + src[below + b].to_u32()).to_i32()
-                g = (src[above + a + 1].to_u32() + src[above + b + 1].to_u32() + src[below + a + 1].to_u32() + src[below + b + 1].to_u32()).to_i32()
-                c = (src[above + a + 2].to_u32() + src[above + b + 2].to_u32() + src[below + a + 2].to_u32() + src[below + b + 2].to_u32()).to_i32()
-            } else {
-                let red: u32 = 0
-                let green: u32 = 0
-                let blue: u32 = 0
-                let total: u32 = 0
-                for at in [above + a, above + b, below + a, below + b] {
-                    let alpha = src[at + 3].to_u32()
-                    red += src[at].to_u32() * alpha
-                    green += src[at + 1].to_u32() * alpha
-                    blue += src[at + 2].to_u32() * alpha
-                    total += alpha
-                }
-                found = total > 0
-                if found {
-                    r = (red * 4 / total).to_i32()
-                    g = (green * 4 / total).to_i32()
-                    c = (blue * 4 / total).to_i32()
-                }
-            }
+    while at + 2 <= count {
+        p.pair(src[at * row..(at + 1) * row], src[(at + 1) * row..(at + 2) * row], (p.taken + at) / 2, opaque)
+        at += 2
+    }
+    p.taken += count
+    if at == count { return }
+    let rest = src[at * row..(at + 1) * row]
+    if p.taken == p.h { p.pair(rest, rest, p.taken / 2, opaque) } else { p.held.push_bytes(rest) }
+}
+
+/// Makes one row of each chroma plane from two rows of pixels.
+@overflow(wrap)
+fn Planes.pair(mut p: Planes, above: [u8], below: [u8], row: u64, opaque: bool) {
+    let half = p.cols * 8
+    let wide = (p.w + 1) / 2
+    let to = row * half
+    let cb: u8 = 128
+    let cr: u8 = 128
+    for x in 0..wide {
+        let a = x * 8
+        let b = std.num.min(x * 2 + 1, p.w - 1) * 4
+        let r: i32 = 0
+        let g: i32 = 0
+        let c: i32 = 0
+        let found = true
+        if opaque {
+            r = (above[a].to_u32() + above[b].to_u32() + below[a].to_u32() + below[b].to_u32()).to_i32()
+            g = (above[a + 1].to_u32() + above[b + 1].to_u32() + below[a + 1].to_u32() + below[b + 1].to_u32()).to_i32()
+            c = (above[a + 2].to_u32() + above[b + 2].to_u32() + below[a + 2].to_u32() + below[b + 2].to_u32()).to_i32()
+        } else {
+            let alpha = [above[a + 3].to_u32(), above[b + 3].to_u32(), below[a + 3].to_u32(), below[b + 3].to_u32()]
+            let total = alpha[0] + alpha[1] + alpha[2] + alpha[3]
+            found = total > 0
             if found {
-                cb = clip((28800 * c - 9719 * r - 19081 * g + 33685504) >> 18)
-                cr = clip((28800 * r - 24116 * g - 4684 * c + 33685504) >> 18)
+                let sum = [0u32; 3]
+                for i in 0..3u64 {
+                    sum[i] = above[a + i].to_u32() * alpha[0] + above[b + i].to_u32() * alpha[1]
+                        + below[a + i].to_u32() * alpha[2] + below[b + i].to_u32() * alpha[3]
+                }
+                r = (sum[0] * 4 / total).to_i32()
+                g = (sum[1] * 4 / total).to_i32()
+                c = (sum[2] * 4 / total).to_i32()
             }
-            u[to + x] = cb
-            v[to + x] = cr
         }
-        for x in wide..half {
-            u[to + x] = cb
-            v[to + x] = cr
+        if found {
+            cb = clip((28800 * c - 9719 * r - 19081 * g + 33685504) >> 18)
+            cr = clip((28800 * r - 24116 * g - 4684 * c + 33685504) >> 18)
         }
+        p.u[to + x] = cb
+        p.v[to + x] = cr
     }
-    for row in high..rows * 8 {
-        for x in 0..half {
-            u[row * half + x] = u[(high - 1) * half + x]
-            v[row * half + x] = v[(high - 1) * half + x]
-        }
+    for x in wide..half {
+        p.u[to + x] = cb
+        p.v[to + x] = cr
     }
-    Planes { y: move y, u: move u, v: move v, cols, rows }
+}
+
+/// Repeats the last row down to the edge of the macroblocks.
+@overflow(wrap)
+fn Planes.pad(mut p: Planes) {
+    let stride = p.cols * 16
+    let from = (p.h - 1) * stride
+    for at in p.h * stride..p.rows * 16 * stride { p.y[at] = p.y[from + at % stride] }
+    let half = p.cols * 8
+    let high = (p.h + 1) / 2
+    let base = (high - 1) * half
+    for at in high * half..p.rows * 8 * half {
+        p.u[at] = p.u[base + at % half]
+        p.v[at] = p.v[base + at % half]
+    }
 }
 
 /// Copies one macroblock into a work area.

@@ -1,0 +1,122 @@
+namespace pixels
+
+/// What `convert` makes. The size is the one before the turn.
+@derive(Copy)
+struct Job {
+    w: u32
+    h: u32
+    filter: u32
+    opaque: bool
+    turn: u8
+    format: u32
+    quality: u32
+    chroma: u32
+}
+
+/// Takes rows from a decoder, and resizes and encodes them at once.
+struct Pipe {
+    job: Option<Job>
+    live: bool
+    fault: Option<image.Error>
+    resize: Vec<image.Resampler>
+    target: Target
+}
+
+/// One encoder, or the pixels for a job that needs the whole picture.
+struct Target {
+    jpeg: Vec<image.jpeg.Encoder>
+    png: Vec<image.png.Encoder>
+    webp: Vec<shared.Webp>
+    pixels: Vec<u8>
+}
+
+fn Target.new() -> Target { Target { jpeg: [], png: [], webp: [], pixels: [] } }
+
+/// Without a job, the decoder keeps the pixels.
+fn Pipe.new(job: Option<Job>) -> Pipe {
+    Pipe { job, live: false, fault: .None, resize: [], target: Target.new() }
+}
+
+/// Lossless WebP looks at the whole picture, and so does a turn.
+fn Job.whole(j: Job) -> bool { j.turn != 1 || (j.format == 3 && j.quality > 100) }
+
+impl image.Rows for Pipe {
+    fn open(mut p: Pipe, w: u32, h: u32) -> bool {
+        let .Some(job) = p.job else { return false }
+        let same = w == job.w && h == job.h
+        // These have their own whole-picture code.
+        if !same && (job.filter == 1 || h == job.h) { return false }
+        if same && job.whole() { return false }
+        p.live = try { p.start(job, w, h)?; true } catch { e => { p.fault = .Some(e); false } }
+        p.live
+    }
+    fn push(mut p: Pipe, rows: [u8]) {
+        if p.resize.len() > 0 { p.resize[0].push(rows, mut p.target) } else { image.Rows.push(mut p.target, rows) }
+    }
+    fn drop(mut p: Pipe) {
+        p.live = false
+        p.resize = []
+        p.target = Target.new()
+    }
+}
+
+fn Pipe.start(mut p: Pipe, job: Job, w: u32, h: u32) fails { image.Error } {
+    if w != job.w || h != job.h {
+        p.resize.push(image.Resampler.new(w, h, job.w, job.h, shared.kind(job.filter)?, job.opaque)?)
+    }
+    if job.whole() { p.target.pixels = Vec.with_capacity_u8(job.w.to_u64() * job.h.to_u64() * 4) } else { p.target.start(job, job.w, job.h)? }
+}
+
+fn Target.start(mut t: Target, job: Job, w: u32, h: u32) fails { image.Error } {
+    match job.format {
+        0 => t.png.push(image.png.Encoder.new(w, h)?)
+        1 => t.jpeg.push(image.jpeg.Encoder.new(w, h, job.quality, job.chroma == 420)?)
+        3 => t.webp.push(shared.Webp.new(w, h, job.quality)?)
+        _ => fail .Unsupported
+    }
+}
+
+impl image.Rows for Target {
+    fn open(mut _t: Target, _w: u32, _h: u32) -> bool { true }
+    fn push(mut t: Target, rows: [u8]) {
+        if t.jpeg.len() > 0 { t.jpeg[0].push(rows) }
+        else if t.png.len() > 0 { t.png[0].push(rows) }
+        else if t.webp.len() > 0 { t.webp[0].push(rows) }
+        else { t.pixels.push_bytes(rows) }
+    }
+    fn drop(mut t: Target) { t = Target.new() }
+}
+
+/// `pixels` has the whole picture of `w` by `h` if the decoder did not pass on its rows.
+fn Pipe.finish(move p: Pipe, w: u32, h: u32, move pixels: Vec<u8>) -> Vec<u8> fails { image.Error } {
+    let job = p.job ?? fail .Unsupported
+    if p.fault is .Some(e) { fail e }
+    if !p.live {
+        let source = image.Image { w, h, pixels: move pixels }
+        if image.Rows.open(mut p, w, h) {
+            image.Rows.push(mut p, source.pixels)
+        } else {
+            if p.fault is .Some(e) { fail e }
+            if w != job.w || h != job.h { source = shared.resize(source, job.w, job.h, job.filter)? }
+            if job.whole() {
+                p.target.pixels = move source.pixels
+            } else {
+                p.target.start(job, job.w, job.h)?
+                image.Rows.push(mut p.target, source.pixels)
+            }
+        }
+    }
+    if p.resize.len() > 0 { (p.resize.pop() ?? fail .Malformed).finish(mut p.target)? }
+    if job.whole() {
+        let all = std.mem.replace<Vec<u8>>(mut p.target.pixels, [])
+        let (w, h) = if job.turn >= 5 { (job.h, job.w) } else { (job.w, job.h) }
+        if job.turn != 1 { all = shared.upright(all, job.w.to_u64(), job.h.to_u64(), job.turn) }
+        if job.format == 3 { return shared.webp(all, w, h, job.quality)? }
+        p.target.start(job, w, h)?
+        image.Rows.push(mut p.target, all)
+    }
+    if p.target.jpeg.len() > 0 { return (p.target.jpeg.pop() ?? fail .Malformed).finish()? }
+    if p.target.png.len() > 0 { return (p.target.png.pop() ?? fail .Malformed).finish()? }
+    if p.target.webp.len() > 0 { return (p.target.webp.pop() ?? fail .Malformed).finish()? }
+    fail .Unsupported
+}

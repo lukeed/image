@@ -43,17 +43,38 @@ pub fn png_rows<S: Rows>(bytes: [u8], caps: Caps, mut out: Vec<u8>, mut sink: S)
     let header = source.header
     let _ = pixel_bytes(header.w, header.h, caps.max_pixels)?
     let .Png(frame) = move source.raster else { fail Error.Malformed }
-    png_decode_frame_into(bytes, header, frame, caps, .Libpng, mut out, mut sink)?
+    png_decode_frame_into(bytes, header, frame, caps, .Libpng, mut out, mut sink, true)?
+    header
+}
+
+/// Appends the pixels of a format that has no function of its own here.
+pub fn other_append(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { Error } {
+    let source = image_source(bytes, caps)?
+    let header = source.header
+    let _ = pixel_bytes(header.w, header.h, caps.max_pixels)?
+    let picture = match move source.raster {
+        .Gif => gif_decode(bytes, header, caps)?
+        .Bmp => bmp_decode(bytes, header, caps)?
+        .Qoi => qoi_decode(bytes, header)?
+        .Ppm { maxval, cursor } => ppm_decode(bytes, header, maxval, cursor)?
+        _ => fail Error.Unsupported
+    }
+    out = move picture.pixels
     header
 }
 
 pub fn webp_append(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { Error } {
+    webp_rows(bytes, caps, mut out, mut Whole {})?
+}
+
+/// Like `webp_append`, but `sink` can take the rows of a lossy picture instead of `out`.
+pub fn webp_rows<S: Rows>(bytes: [u8], caps: Caps, mut out: Vec<u8>, mut sink: S) -> Header fails { Error } {
     if !is_webp(bytes) { fail Error.Unsupported }
     let source = webp_source(bytes, caps)?
     let header = source.header
     let _ = pixel_bytes(header.w, header.h, caps.max_pixels)?
     match move source.raster {
-        .Vp8(frame) => vp8_decode_into(bytes, header, frame, .Fancy, mut out)?
+        .Vp8(frame) => vp8_fancy_into(bytes, header, frame, mut out, mut sink)?
         .Vp8L(frame) => webp_lossless_into(bytes, header, frame, mut out)?
         _ => fail Error.Malformed
     }

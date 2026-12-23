@@ -5,34 +5,68 @@ const WEBP_SIDE: u32 = 16383
 /// Quality 101 is lossless.
 pub fn webp(src: [u8], w: u32, h: u32, quality: u32) -> Vec<u8> fails { image.Error } {
     if w == 0 || h == 0 || src.len() != w.to_u64() * h.to_u64() * 4 { fail .Malformed }
+    if quality <= 100 {
+        let e = Webp.new(w, h, quality)?
+        e.push(src)
+        return e.finish()?
+    }
     if w > WEBP_SIDE || h > WEBP_SIDE { fail .Unsupported }
-    if quality > 100 {
-        let body = vp8l.encode(src, w, h)
-        let out: Vec<u8> = Vec.with_capacity_u8(body.len() + 32)
-        open(mut out)
-        chunk(mut out, 0x4c385056, body)
-        close(mut out)
-        return out
+    let body = vp8l.encode(src, w, h)
+    let out: Vec<u8> = Vec.with_capacity_u8(body.len() + 32)
+    open(mut out)
+    chunk(mut out, 0x4c385056, body)
+    close(mut out)
+    out
+}
+
+/// Encodes rows as a lossy WebP. It keeps 1.5 bytes for each pixel, and one more for alpha.
+pub struct Webp {
+    w: u32
+    h: u32
+    quality: u32
+    planes: vp8.Planes
+    alpha: Vec<u8>
+    count: u64
+}
+
+pub fn Webp.new(w: u32, h: u32, quality: u32) -> Webp fails { image.Error } {
+    if w == 0 || h == 0 || w > WEBP_SIDE || h > WEBP_SIDE { fail .Unsupported }
+    Webp { w, h, quality, planes: vp8.Planes.new(w, h), alpha: [], count: 0 }
+}
+
+/// Takes the next RGBA rows, any number of them.
+pub fn Webp.push(mut e: Webp, rows: [u8]) {
+    let opaque = is_opaque(rows)
+    e.planes.push(rows, opaque)
+    if !opaque && e.alpha.len() == 0 {
+        e.alpha = Vec.with_capacity_u8(e.w.to_u64() * e.h.to_u64())
+        for _ in 0..e.count { e.alpha.push(255) }
     }
-    let opaque = is_opaque(src)
-    let frame = match vp8.encode(src, w, h, quality, opaque) {
-        .Some(frame) => frame
-        .None => fail .Unsupported
+    if e.alpha.len() > 0 || !opaque {
+        let at: u64 = 3
+        while at < rows.len() { e.alpha.push(rows[at]); at += 4 }
     }
+    e.count += rows.len() / 4
+}
+
+/// Call this after the last row.
+pub fn Webp.finish(move e: Webp) -> Vec<u8> fails { image.Error } {
+    let clear = e.alpha.len() > 0
+    let frame = vp8.encode(move e.planes, e.quality) ?? fail .Unsupported
     let alpha: Vec<u8> = []
-    if !opaque {
+    if clear {
         // An ALPH chunk leaves out the five bytes of the lossless header.
-        let body = vp8l.encode_alpha(src, w, h)
+        let body = vp8l.encode_alpha(e.alpha, e.w, e.h)
         alpha.push(1)
         alpha.push_bytes(body[5..body.len()])
     }
     let out: Vec<u8> = Vec.with_capacity_u8(frame.len() + alpha.len() + 64)
     open(mut out)
-    if !opaque {
+    if clear {
         push32(mut out, 0x58385056)
         push32(mut out, 10)
         push32(mut out, 16)
-        for side in [w - 1, h - 1] { for n in 0..3u32 { out.push(((side >> (n * 8)) & 255).to_u8()) } }
+        for side in [e.w - 1, e.h - 1] { for n in 0..3u32 { out.push(((side >> (n * 8)) & 255).to_u8()) } }
         chunk(mut out, 0x48504c41, alpha)
     }
     chunk(mut out, 0x20385056, frame)

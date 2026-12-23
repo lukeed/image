@@ -271,7 +271,7 @@ priv fn vp8_fancy_pair_alpha_vec(
 }
 
 @overflow(wrap)
-priv fn vp8_fancy_row_dst_at(dec: Vp8Decoder, y: u32, sy: u64, sr_near: u64, sr_far: u64, left: u32, top: u32, canvas_w: u32, alpha: [u8], mut dst: [u8]) {
+priv fn vp8_fancy_row_dst_at(dec: Vp8Decoder, y: u32, sy: u64, sr_near: u64, sr_far: u64, left: u32, top: u32, canvas_w: u32, alpha: [u8], mut dst: [u8], base: u64) {
     let cs = dec.c_stride.to_u64()
     let ys = dec.y_stride.to_u64()
     let w = dec.width.to_u64()
@@ -283,7 +283,7 @@ priv fn vp8_fancy_row_dst_at(dec: Vp8Decoder, y: u32, sy: u64, sr_near: u64, sr_
         || sr_near > dec.cr.len() / cs || sr_far > dec.cr.len() / cs
         || dec.cb.len() - sr_near * cs < cw || dec.cb.len() - sr_far * cs < cw
         || dec.cr.len() - sr_near * cs < cw || dec.cr.len() - sr_far * cs < cw { return }
-    let dst_row = (top.to_u64() + y.to_u64())
+    let dst_row = top.to_u64() + y.to_u64() - base
     if dst_row < top.to_u64() || w > (dst.len() >> 2) || canvas_w == 0 { return }
     let row_stride = canvas_w.to_u64() * 4
     if row_stride / 4 != canvas_w.to_u64() || dst_row > dst.len() / row_stride { return }
@@ -325,7 +325,7 @@ priv fn vp8_fancy_row_dst(dec: Vp8Decoder, y: u32, left: u32, top: u32, canvas_w
     let row = y / 2
     let adj = if y == 0 { row } else if y & 1 == 0 { row - 1 }
         else if y + 1 == dec.height { row } else { row + 1 }
-    vp8_fancy_row_dst_at(dec, y, y.to_u64(), row.to_u64(), adj.to_u64(), left, top, canvas_w, alpha, mut dst)
+    vp8_fancy_row_dst_at(dec, y, y.to_u64(), row.to_u64(), adj.to_u64(), left, top, canvas_w, alpha, mut dst, 0)
 }
 
 @overflow(wrap) @inline priv fn vp8_fancy_row(dec: Vp8Decoder, y: u32, left: u32, top: u32, canvas_w: u32, alpha: [u8], mut out: Vec<u8>) { vp8_fancy_row_dst(dec, y, left, top, canvas_w, alpha, mut out.view_of_mut()) }
@@ -344,6 +344,7 @@ priv fn vp8_fancy_rows_strip(
     canvas_w: u32,
     alpha: [u8],
     mut dst: [u8],
+    base: u64,
 ) {
     if y_start >= y_end || y_start < y_img_base || y_end > dec.height || dec.width == 0 { return }
     let has_alpha = alpha.len() != 0
@@ -371,7 +372,7 @@ priv fn vp8_fancy_rows_strip(
             if sy0 + 1 > dec.y.len() / ys || sr2 > dec.cb.len() / cs || sr2 > dec.cr.len() / cs { return }
             let c0 = sr0 * cs; let c1 = sr1 * cs; let c2 = sr2 * cs
             let yb0 = sy0 * ys; let yb1 = yb0 + ys
-            let dst_row = top.to_u64() + y.to_u64()
+            let dst_row = top.to_u64() + y.to_u64() - base
             if dst_row + 1 > dst.len() / row_stride || left.to_u64() > (dst.len() >> 2) || w > (dst.len() >> 2) { return }
             let d0 = dst_row * row_stride + left.to_u64() * 4
             if d0 > dst.len() || row_stride > dst.len() - d0 { return }
@@ -464,7 +465,7 @@ priv fn vp8_fancy_rows_strip(
             let adj = if y == 0 { r } else if y & 1 == 0 { r - 1 }
                 else if y + 1 == dec.height { r } else { r + 1 }
             if r < c_img_base || adj < c_img_base { return }
-            vp8_fancy_row_dst_at(dec, y, (y - y_img_base).to_u64() + y_strip_base.to_u64(), (r - c_img_base).to_u64() + c_strip_base.to_u64(), (adj - c_img_base).to_u64() + c_strip_base.to_u64(), left, top, canvas_w, alpha, mut dst)
+            vp8_fancy_row_dst_at(dec, y, (y - y_img_base).to_u64() + y_strip_base.to_u64(), (r - c_img_base).to_u64() + c_strip_base.to_u64(), (adj - c_img_base).to_u64() + c_strip_base.to_u64(), left, top, canvas_w, alpha, mut dst, base)
             y += 1
         }
         return
@@ -474,12 +475,12 @@ priv fn vp8_fancy_rows_strip(
         let adj = if y == 0 { r } else if y & 1 == 0 { r - 1 }
             else if y + 1 == dec.height { r } else { r + 1 }
         if r < c_img_base || adj < c_img_base { return }
-        vp8_fancy_row_dst_at(dec, y, (y - y_img_base).to_u64() + y_strip_base.to_u64(), (r - c_img_base).to_u64() + c_strip_base.to_u64(), (adj - c_img_base).to_u64() + c_strip_base.to_u64(), left, top, canvas_w, alpha, mut dst)
+        vp8_fancy_row_dst_at(dec, y, (y - y_img_base).to_u64() + y_strip_base.to_u64(), (r - c_img_base).to_u64() + c_strip_base.to_u64(), (adj - c_img_base).to_u64() + c_strip_base.to_u64(), left, top, canvas_w, alpha, mut dst, base)
     }
 }
 
 priv fn vp8_fancy_rows(dec: Vp8Decoder, y_start: u32, y_end: u32, left: u32, top: u32, canvas_w: u32, alpha: [u8], mut dst: [u8]) {
-    vp8_fancy_rows_strip(dec, y_start, y_end, 0, 0, 0, 0, left, top, canvas_w, alpha, mut dst)
+    vp8_fancy_rows_strip(dec, y_start, y_end, 0, 0, 0, 0, left, top, canvas_w, alpha, mut dst, 0)
 }
 
 @overflow(wrap) @inline priv fn vp8_fancy_plane(dec: Vp8Decoder, left: u32, top: u32, canvas_w: u32, alpha: [u8], mut dst: [u8]) {
@@ -696,6 +697,15 @@ priv fn vp8_render_rgba(dec: Vp8Decoder, frame: WebpFrame, header: Header, alpha
 }
 
 priv fn vp8_decode_into(data: [u8], header: Header, frame: WebpFrame, rendering: Vp8Rendering, mut out: Vec<u8>) fails { Error } {
+    if rendering == .Fancy { return vp8_fancy_into(data, header, frame, mut out, mut Whole {})? }
+    let dec = vp8_planes(data, frame, rendering)?
+    let alpha = vp8_decode_alpha(data, frame)?
+    let pixels = vp8_render_rgba(dec, frame, header, alpha, rendering)?
+    if out.len() == 0u64 { out = move pixels } else { out.push_bytes(pixels.view_of()) }
+}
+
+/// Appends the pixels to `out`, or passes the rows to `sink` if it wants them.
+priv fn vp8_fancy_into<S: Rows>(data: [u8], header: Header, frame: WebpFrame, mut out: Vec<u8>, mut sink: S) fails { Error } {
     let canvas_bytes = pixel_bytes(header.w, header.h, MAX_RASTER_PIXELS)?
     if header.w == 0 || header.h == 0 || frame.w == 0 || frame.h == 0 { fail Error.Malformed }
     if frame.left > header.w || frame.w > header.w - frame.left
@@ -710,35 +720,35 @@ priv fn vp8_decode_into(data: [u8], header: Header, frame: WebpFrame, rendering:
         if frame.alpha_len < 1 { fail Error.Malformed }
         require(data, frame.alpha_at, frame.alpha_len)?
     }
-    if rendering == .Fancy {
-        let first_partition = le24(data, frame.at) >> 5
-        let vp8_data = data[frame.at..frame.at + frame.len]
-        let has_alpha = frame.alpha_at != 0
-        let alpha: Vec<u8> = if !has_alpha {
-            []
-        } else {
-            try { vp8_decode_alpha(data, frame)? } catch { err => { let _ = vp8_planes(data, frame, rendering)?; fail err } }
-        }
-        // Validate partition and frame headers before allocating or growing `out`.
-        let dec = vp8_decode_init_headers(vp8_data, frame.w, frame.h, first_partition)?
-        let alpha_view = alpha.view_of()
-        let left = frame.left
-        let top = frame.top
-        let canvas_w = header.w
-        let blend = frame.blend
-        image_try_write_out_u8(canvas_bytes, mut out, { mut dst: [u8] =>
-            try {
-                vp8_decode_frame_body(vp8_data, mut dec, first_partition, 2u32, left, top, canvas_w, alpha_view, mut dst)?
-                if has_alpha { webp_apply_blend_slice(blend, mut dst) }
-                .Ok(())
-            } catch { e => .Err(e) }
-        })?
+    let first_partition = le24(data, frame.at) >> 5
+    let vp8_data = data[frame.at..frame.at + frame.len]
+    let has_alpha = frame.alpha_at != 0
+    let alpha: Vec<u8> = if !has_alpha {
+        []
+    } else {
+        vp8_decode_alpha(data, frame)?
+    }
+    // Validate partition and frame headers before allocating or growing `out`.
+    let dec = vp8_decode_init_headers(vp8_data, frame.w, frame.h, first_partition)?
+    let alpha_view = alpha.view_of()
+    let left = frame.left
+    let top = frame.top
+    let canvas_w = header.w
+    let blend = frame.blend && has_alpha
+    let covers = left == 0 && top == 0 && frame.w == header.w && frame.h == header.h
+    if covers && dec.mbh >= 2 && Rows.open(mut sink, header.w, header.h) {
+        let band: Vec<u8> = Vec.filled(header.w.to_u64() * 4 * VP8_BAND, 0)
+        let dst = band.view_of_mut()
+        vp8_decode_frame_body(vp8_data, mut dec, first_partition, 2, 0, 0, canvas_w, alpha_view, mut dst, blend, true, mut sink)?
         return
     }
-    let dec = vp8_planes(data, frame, rendering)?
-    let alpha = vp8_decode_alpha(data, frame)?
-    let pixels = vp8_render_rgba(dec, frame, header, alpha, rendering)?
-    if out.len() == 0u64 { out = move pixels } else { out.push_bytes(pixels.view_of()) }
+    image_try_write_out_u8(canvas_bytes, mut out, { mut dst: [u8] =>
+        try {
+            vp8_decode_frame_body(vp8_data, mut dec, first_partition, 2u32, left, top, canvas_w, alpha_view, mut dst, false, false, mut sink)?
+            webp_apply_blend_slice(blend, mut dst)
+            .Ok(())
+        } catch { e => .Err(e) }
+    })?
 }
 
 priv fn vp8_decode(data: [u8], header: Header, frame: WebpFrame, rendering: Vp8Rendering) -> Image fails { Error } {

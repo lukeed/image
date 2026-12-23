@@ -15,5 +15,5 @@ pub fn decode(src: [u8], pixels: u32, scale: u32, orient: bool) -> i32 needs { s
 
 @export("jpeg")
 pub fn jpeg(src: [u8], w: u32, h: u32, quality: u32, chroma: u32) -> i32 needs { shared.Host } {
-    shared.send(try shared.jpeg(shared.load(src, w, h), quality, chroma))
+    shared.send(try shared.jpeg(src, w, h, quality, chroma))
 }

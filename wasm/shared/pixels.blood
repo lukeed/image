@@ -22,6 +22,16 @@ pub fn resize_bytes(src: [u8], w: u32, h: u32, width: u32, height: u32, filter: 
     move out.pixels
 }
 
-pub fn jpeg(source: view image.Image, quality: u32, chroma: u32) -> Vec<u8> fails { image.Error } {
-    if chroma == 420 { image.jpeg_encode_420(source, quality)? } else { image.jpeg_encode(source, quality)? }
+pub fn jpeg(src: [u8], w: u32, h: u32, quality: u32, chroma: u32) -> Vec<u8> fails { image.Error } {
+    let e = image.jpeg.Encoder.new(w, h, quality, chroma == 420)?
+    if src.len() != w.to_u64() * h.to_u64() * 4 { fail .Malformed }
+    e.push(src)
+    e.finish()?
+}
+
+pub fn png(src: [u8], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    let e = image.png.Encoder.new(w, h)?
+    if src.len() != w.to_u64() * h.to_u64() * 4 { fail .Malformed }
+    e.push(src)
+    e.finish()?
 }

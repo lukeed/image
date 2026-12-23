@@ -52,17 +52,19 @@ struct Frame {
     probs: [u8; 1056],
 }
 
-/// Encodes RGBA pixels as a VP8 key frame. `quality` is 0 to 100. Returns nothing if the image
-/// has more macroblocks than the format can describe.
-pub fn encode(src: [u8], w: u32, h: u32, quality: u32, opaque: bool) -> Option<Vec<u8>> {
-    let planes = Planes.new(src, w.to_u64(), h.to_u64(), opaque)
+/// Encodes the rows in `planes` as a VP8 key frame. `quality` is 0 to 100. Returns nothing if a
+/// row is missing, or if the image has more macroblocks than the format can describe.
+pub fn encode(move planes: Planes, quality: u32) -> Option<Vec<u8>> {
+    if planes.taken != planes.h { return .None }
+    planes.pad()
+    let (w, h, cols) = (planes.w.to_u32(), planes.h.to_u32(), planes.cols)
     let plan = Plan.new(planes, quality)
-    let frame = search(planes, plan)
-    assemble(frame, plan, w, h, planes.cols)
+    let frame = search(move planes, plan)
+    assemble(frame, plan, w, h, cols)
 }
 
 @overflow(wrap)
-fn search(p: view Planes, plan: view Plan) -> Frame {
+fn search(move p: Planes, plan: view Plan) -> Frame {
     let total = p.cols * p.rows
     let probs = image.VP8_DEFAULT_TOKEN_PROB
     let costs = Costs.new()

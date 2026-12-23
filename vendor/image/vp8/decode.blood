@@ -700,6 +700,9 @@ priv fn vp8_reconstruct_mb(mbx: u32, mby: u32, mut dec: Vp8Decoder) -> bool fail
 }
 
 /// Decode a VP8 frame. `mode_flags`: bit 0 = `image_rs`, bit 1 = `stream_fancy`.
+/// The most rows that the strip decoder has ready at one time.
+priv const VP8_BAND: u64 = 24
+
 /// Parse and validate VP8 frame partitions, quantizers, and token probabilities
 /// before allocating or growing the destination RGBA buffer.
 priv fn vp8_decode_init_headers(
@@ -718,9 +721,10 @@ priv fn vp8_decode_init_headers(
 }
 
 /// Decode a VP8 frame body into `dec` (and `dst` when `stream_fancy` is set).
-/// `mode_flags`: bit 0 = `image_rs`, bit 1 = `stream_fancy`.
+/// `mode_flags`: bit 0 = `image_rs`, bit 1 = `stream_fancy`. When `live`, `dst` holds only the
+/// `VP8_BAND` rows that are next, and `sink` gets them.
 @overflow(wrap)
-priv fn vp8_decode_frame_body(
+priv fn vp8_decode_frame_body<S: Rows>(
     data: [u8],
     mut dec: Vp8Decoder,
     first_partition_len: u32,
@@ -730,6 +734,9 @@ priv fn vp8_decode_frame_body(
     canvas_w: u32,
     alpha: [u8],
     mut dst: [u8],
+    blend: bool,
+    live: bool,
+    mut sink: S,
 ) fails { Error } {
     let image_rs = (mode_flags & 1) != 0
     let stream_fancy = (mode_flags & 2) != 0
@@ -744,6 +751,7 @@ priv fn vp8_decode_frame_body(
     let simple_row_filter = dec.filter_header.level != 0 && dec.filter_header.simple && !image_rs
     let no_filter = dec.filter_header.level == 0
     let emitted_y: u32 = 0
+    let base: u64 = 0
     if use_strip {
         // Rolling strip: 8 retained + 16 active luma rows; 8 retained + 8 active chroma rows (+8B SIMD tail pad).
         dec.y = Vec.filled(ys * 24, 0u8)
@@ -785,8 +793,13 @@ priv fn vp8_decode_frame_body(
             let c_strip_base: u32 = if has_top { 0 } else { 8 }
             let target = if has_next { std.num.min<u32>(mby * 16 + 8, dec.height) } else { dec.height }
             if target > emitted_y {
-                vp8_fancy_rows_strip(dec, emitted_y, target, y_img_base, y_strip_base, c_img_base, c_strip_base, left, top, canvas_w, alpha, mut dst)
+                vp8_fancy_rows_strip(dec, emitted_y, target, y_img_base, y_strip_base, c_img_base, c_strip_base, left, top, canvas_w, alpha, mut dst, base)
                 emitted_y = target
+                if live {
+                    let row = canvas_w.to_u64() * 4
+                    webp_apply_blend_slice(blend, mut dst[0..(target.to_u64() - base) * row])
+                    base = rows_ready(mut sink, true, dst, base, target.to_u64(), row)
+                }
             }
             if has_next {
                 dec.y.copy_within(0, 16 * ys, 8 * ys)
@@ -861,6 +874,6 @@ priv fn vp8_decode_frame(data: [u8], width: u32, height: u32, first_partition_le
     let empty_alpha: [u8] = b""
     let empty_dst_buf: Vec<u8> = []
     let empty_dst = empty_dst_buf.view_of_mut()
-    vp8_decode_frame_body(data, mut dec, first_partition_len, if image_rs { 1u32 } else { 0u32 }, 0, 0, 0, empty_alpha, mut empty_dst)?
+    vp8_decode_frame_body(data, mut dec, first_partition_len, if image_rs { 1u32 } else { 0u32 }, 0, 0, 0, empty_alpha, mut empty_dst, false, false, mut Whole {})?
     dec
 }

@@ -45,7 +45,7 @@ priv fn decode_raster_into(bytes: [u8], header: Header, move raster: Raster, cap
         .Jpeg(frame) => {
             let _ = jpeg.decode_frame_into(bytes, header, move frame, caps, JpegOptions {}, mut out, mut Whole {})?
         },
-        .Png(frame) => png_decode_frame_into(bytes, header, frame, caps, .Libpng, mut out, mut Whole {})?,
+        .Png(frame) => png_decode_frame_into(bytes, header, frame, caps, .Libpng, mut out, mut Whole {}, true)?,
         .Vp8(frame) => vp8_decode_into(bytes, header, frame, rendering, mut out)?,
         .Vp8L(frame) => webp_lossless_into(bytes, header, frame, mut out)?,
         other => {

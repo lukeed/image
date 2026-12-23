@@ -21,13 +21,9 @@ pub fn encode(src: [u8], w: u32, h: u32) -> Vec<u8> {
 
 /// Encodes the alpha channel of RGBA pixels as the green channel of an opaque image.
 @overflow(wrap)
-pub fn encode_alpha(src: [u8], w: u32, h: u32) -> Vec<u8> {
-    let px: Vec<u32> = Vec.with_capacity<u32>(src.len() / 4)
-    let at: u64 = 3
-    while at < src.len() {
-        px.push(0xff00_0000 | (src[at].to_u32() << 8))
-        at += 4
-    }
+pub fn encode_alpha(alpha: [u8], w: u32, h: u32) -> Vec<u8> {
+    let px: Vec<u32> = Vec.with_capacity<u32>(alpha.len())
+    for a in alpha { px.push(0xff00_0000 | (a.to_u32() << 8)) }
     encode_words(move px, w, h, true)
 }
 

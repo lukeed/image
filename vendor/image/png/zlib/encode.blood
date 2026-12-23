@@ -634,6 +634,11 @@ pub fn ResidualSampler.is_photo(r: ResidualSampler) -> bool {
     r.samples > 0 && r.matches.to_u64() * 3u64 < r.samples.to_u64()
 }
 
+/// True once the rest of `rows` equal samples can't make this a photo, after `done` of them.
+pub fn ResidualSampler.is_flat(r: view ResidualSampler, done: u64, rows: u64) -> bool {
+    r.matches.to_u64() * 3 * done >= r.samples.to_u64() * rows
+}
+
 /// Return true when every byte of `raw` equals `target`.
 @overflow(wrap)
 pub fn is_all_byte(raw: [u8], target: u8) -> bool {

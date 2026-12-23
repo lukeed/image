@@ -164,7 +164,9 @@ pub fn resample(source: view Image, w: u32, h: u32, filter: Filter) -> Image fai
     if h == source.h && w != source.w {
         return filter_horizontal_only(source, w, filter, bytes)?
     }
-    let rows = Resampler.new(source.w, source.h, w, h, filter)?
-    rows.push(source.pixels.view_of())
-    rows.finish()?
+    let rows = Resampler.new(source.w, source.h, w, h, filter, false)?
+    let out = Keep { pixels: Vec.with_capacity_u8(bytes) }
+    rows.push(source.pixels.view_of(), mut out)
+    rows.finish(mut out)?
+    Image { w, h, pixels: move out.pixels }
 }
