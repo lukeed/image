@@ -33,8 +33,12 @@ function file(name: string) {
   return join(OUT, `${name}.wasm`);
 }
 
+/**
+ * The inline limit keeps functions small, so that V8 needs less memory to
+ * optimize them.
+ */
 async function finish(name: string) {
-  await $`wasm-opt -O3 --mvp-features --enable-simd --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug --strip-producers ${file(name)} -o ${file(name)}`;
+  await $`wasm-opt -O3 --one-caller-inline-max-function-size 1000 --mvp-features --enable-simd --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug --strip-producers ${file(name)} -o ${file(name)}`;
   for (let kind of ["source", "file", "node", "fetch"]) {
     let code = await Bun.file(join(ROOT, `src/load/${kind}.js`)).text();
     await Bun.write(
