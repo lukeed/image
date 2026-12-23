@@ -195,7 +195,7 @@ priv fn Encoder.start(w: u32, h: u32, rgb: bool) -> Encoder fails { image.Error 
 /// How many rows `preview` wants. A small picture has none.
 pub fn preview_rows(h: u32) -> u64 { if h < 64 { 0 } else { sample_rows(h.to_u64()) } }
 
-pub fn preview_row(k: u64, h: u32) -> u64 { sample_row(k, h.to_u64()) }
+pub fn preview_row(k: u64, h: u32) -> u64 { std.num.max<u64>(1, sample_row(k, h.to_u64())) }
 
 /// Picks the method before the first row. `pairs` has every `preview_row` after the row above it.
 pub fn Encoder.preview(mut e: Encoder, pairs: [u8]) {

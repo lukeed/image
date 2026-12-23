@@ -566,6 +566,13 @@ for (let [format, write] of Object.entries(EXIF))
     }
   });
 
+test("png of any height", () => {
+  for (let height = 1; height < 300; height++) {
+    let source = picture(9, height, height % 2 === 0);
+    expect(image.decode(image.png(source))).toEqual(source);
+  }
+});
+
 test("convert a turned picture", () => {
   let bytes = EXIF.jpeg(picture(48, 35), tiff(6, true));
   let pixels = image.decode(bytes);
