@@ -26,7 +26,7 @@ await writeFile(
   await Bun.file(join(ROOT, "src/package.json")).text(),
 );
 
-/** Blood needs `wasm-ld` from LLVM 22 or later, and Rust ships one. */
+/** Blood needs `wasm-ld` from LLVM 23 or later, and Rust ships one. */
 async function rust() {
   let sysroot = (await $`rustc --print sysroot`.text()).trim();
   let glob = new Bun.Glob("lib/rustlib/*/bin/gcc-ld/wasm-ld");
