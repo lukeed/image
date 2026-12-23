@@ -15,7 +15,10 @@ export type Info = {
   alpha: boolean;
 };
 
-/** RGBA pixels, 8 bits per channel, alpha not premultiplied. An `ImageData` is one. */
+/**
+ * RGBA pixels, 8 bits per channel, alpha not premultiplied. An `ImageData` is
+ * one.
+ */
 export type Pixels = {
   width: number;
   height: number;
@@ -25,12 +28,14 @@ export type Pixels = {
 export type DecodeOptions = {
   /**
    * The most pixels to accept. Checked before any pixel memory is allocated.
+   *
    * @default 32_000_000
    */
   limit?: number;
   /**
    * Decodes a JPEG at this fraction of its size, which is faster than a resize.
    * Other formats ignore it.
+   *
    * @default 1
    */
   scale?: 1 | 0.5 | 0.25 | 0.125;
@@ -50,6 +55,7 @@ export type ResizeOptions = {
 export type JpegOptions = {
   /**
    * From 1 to 100.
+   *
    * @default 80
    */
   quality?: number;
@@ -78,12 +84,7 @@ type Encode = (
 
 type Exports = {
   inspect(pointer: number, length: number): number;
-  decode(
-    pointer: number,
-    length: number,
-    limit: number,
-    scale: number,
-  ): number;
+  decode(pointer: number, length: number, limit: number, scale: number): number;
   resize(
     pointer: number,
     length: number,
@@ -123,10 +124,10 @@ const MESSAGES = {
 
 /**
  * @example
- * let image = await Image.init();
- * let photo = image.decode(bytes);
- * let thumb = image.resize(photo, { width: 320 });
- * let output = image.jpeg(thumb, { quality: 80 });
+ *   let image = await Image.init();
+ *   let photo = image.decode(bytes);
+ *   let thumb = image.resize(photo, { width: 320 });
+ *   let output = image.jpeg(thumb, { quality: 80 });
  */
 export class Image {
   #engine: Engine<Exports>;
