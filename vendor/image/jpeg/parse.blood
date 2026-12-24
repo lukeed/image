@@ -343,7 +343,7 @@ priv fn latch_table(mut component: Component, quants: [[u16; 64]], present: [boo
 
 pub fn decode_frame(data: [u8], header: image.Header, move frame: Frame, caps: image.Caps, options: image.JpegOptions) -> image.Image fails { image.Error } {
     let pixels: Vec<u8> = []
-    let (w, h) = decode_frame_mode(data, header, move frame, caps, options, .Fresh, mut pixels, mut image.Whole {})?
+    let (w, h) = provide { image.Dry } { decode_frame_mode(data, header, move frame, caps, options, .Fresh, mut pixels, mut image.Whole {})? }
     image.Image { w, h, pixels: move pixels }
 }
 

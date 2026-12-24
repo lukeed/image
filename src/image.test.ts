@@ -566,6 +566,24 @@ for (let [format, write] of Object.entries(EXIF))
     }
   });
 
+test("a png with spare data or a missing palette color", () => {
+  let head = Buffer.from([0, 0, 0, 2, 0, 0, 0, 1, 8, 3, 0, 0, 0]);
+  let body = deflateSync(Buffer.from([0, 0, 1]));
+  let file = join(
+    Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10),
+    piece("IHDR", head),
+    piece("PLTE", Uint8Array.of(1, 2, 3)),
+    piece("IDAT", join(body, text("spare"))),
+    piece("IEND", new Uint8Array()),
+  );
+  expect([...image.decode(file).data]).toEqual([1, 2, 3, 255, 0, 0, 0, 255]);
+});
+
+function piece(name: string, body: Uint8Array): Uint8Array {
+  let named = join(text(name), body);
+  return join(number(body.length), named, number(crc32(named)));
+}
+
 test("png of any height", () => {
   for (let height = 1; height < 300; height++) {
     let source = picture(9, height, height % 2 === 0);

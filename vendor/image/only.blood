@@ -21,7 +21,7 @@ pub fn webp_inspect(bytes: [u8], caps: Caps) -> Header fails { Error } {
 
 /// Appends the pixels to `out`. The size in the header is after `options.scale`.
 pub fn jpeg_append(bytes: [u8], caps: Caps, options: JpegOptions, mut out: Vec<u8>) -> Header fails { Error } {
-    jpeg_rows(bytes, caps, options, mut out, mut Whole {})?
+    provide { Dry } { jpeg_rows(bytes, caps, options, mut out, mut Whole {})? }
 }
 
 /// Like `jpeg_append`, but `sink` can take the rows instead of `out`.
@@ -33,7 +33,7 @@ pub fn jpeg_rows<S: Rows>(bytes: [u8], caps: Caps, options: JpegOptions, mut out
 }
 
 pub fn png_append(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { Error } {
-    png_rows(bytes, caps, mut out, mut Whole {})?
+    provide { Dry } { png_rows(bytes, caps, mut out, mut Whole {})? }
 }
 
 /// Like `png_append`, but `sink` can take the rows instead of `out`.
@@ -64,7 +64,7 @@ pub fn other_append(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails {
 }
 
 pub fn webp_append(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { Error } {
-    webp_rows(bytes, caps, mut out, mut Whole {})?
+    provide { Dry } { webp_rows(bytes, caps, mut out, mut Whole {})? }
 }
 
 /// Like `webp_append`, but `sink` can take the rows of a lossy picture instead of `out`.

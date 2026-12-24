@@ -874,6 +874,6 @@ priv fn vp8_decode_frame(data: [u8], width: u32, height: u32, first_partition_le
     let empty_alpha: [u8] = b""
     let empty_dst_buf: Vec<u8> = []
     let empty_dst = empty_dst_buf.view_of_mut()
-    vp8_decode_frame_body(data, mut dec, first_partition_len, if image_rs { 1u32 } else { 0u32 }, 0, 0, 0, empty_alpha, mut empty_dst, false, false, mut Whole {})?
+    provide { Dry } { vp8_decode_frame_body(data, mut dec, first_partition_len, if image_rs { 1u32 } else { 0u32 }, 0, 0, 0, empty_alpha, mut empty_dst, false, false, mut Whole {})? }
     dec
 }

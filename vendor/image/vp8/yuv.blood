@@ -697,7 +697,7 @@ priv fn vp8_render_rgba(dec: Vp8Decoder, frame: WebpFrame, header: Header, alpha
 }
 
 priv fn vp8_decode_into(data: [u8], header: Header, frame: WebpFrame, rendering: Vp8Rendering, mut out: Vec<u8>) fails { Error } {
-    if rendering == .Fancy { return vp8_fancy_into(data, header, frame, mut out, mut Whole {})? }
+    if rendering == .Fancy { return provide { Dry } { vp8_fancy_into(data, header, frame, mut out, mut Whole {})? } }
     let dec = vp8_planes(data, frame, rendering)?
     let alpha = vp8_decode_alpha(data, frame)?
     let pixels = vp8_render_rgba(dec, frame, header, alpha, rendering)?
