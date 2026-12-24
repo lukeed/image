@@ -6,7 +6,7 @@
     "all": "bun run data && bun run build && bun run start && bun run report",
     "build": "bun scripts/build.ts",
     "data": "bun scripts/data.ts",
-    "report": "bun scripts/report.ts",
+    "report": "bun scripts/report.ts && tidy up results.md",
     "start": "bun scripts/run.ts"
   },
   "dependencies": {

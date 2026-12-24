@@ -9,5 +9,12 @@
     "rootDir": "src",
     "outDir": "dist"
   },
-  "include": ["src/index.ts", "src/jpeg.ts", "src/png.ts", "src/webp.ts", "src/resize.ts", "src/load/load.d.ts"]
+  "include": [
+    "src/index.ts",
+    "src/jpeg.ts",
+    "src/png.ts",
+    "src/webp.ts",
+    "src/resize.ts",
+    "src/load/load.d.ts"
+  ]
 }

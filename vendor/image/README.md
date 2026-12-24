@@ -18,15 +18,15 @@ doesn't certify the raster. `image.probe` returns `None` on any inspection error
 
 ## Each format has an explicit encoder
 
-| Format | Decode | Encode |
-|---|---|---|
-| PNG | Gray, gray-alpha, RGB, RGBA and indexed; legal 1/2/4/8/16-bit depths, tRNS, Adam7 | `png_encode(src)` writes RGB8 if opaque, otherwise RGBA8 |
-| JPEG | 8-bit Huffman sequential and progressive, L/RGB/YCbCr/CMYK/YCCK; scaled decode below | `jpeg_encode(src, quality)` writes baseline 4:4:4; `jpeg_encode_420(src, quality)` writes baseline 4:2:0. Both take quality 1–100 |
-| GIF | First image, or iterate a composited animation below | `gif_encode(src)` writes one exact GIF89a frame; at most 256 RGBA colors, alpha 0/255, one transparent color |
-| WebP | VP8, VP8L, ALPH; first frame of an animation | `webp_encode(src)` writes lossless VP8L, up to 16,384 per side |
-| BMP | Indexed, RLE4/8, RGB and bitfields, top-down/bottom-up | `bmp_encode(src)` writes 32-bit V4 BGRA with explicit alpha mask |
-| QOI | RGB/RGBA, both colorspace hints | `qoi_encode(src)` writes RGBA with sRGB hint |
-| PPM | P3/P6, comments and maxima 1–65,535 | `ppm_encode(src)` writes binary P6, 8 bits/sample |
+| Format | Decode                                                                               | Encode                                                                                                                            |
+| ------ | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| PNG    | Gray, gray-alpha, RGB, RGBA and indexed; legal 1/2/4/8/16-bit depths, tRNS, Adam7    | `png_encode(src)` writes RGB8 if opaque, otherwise RGBA8                                                                          |
+| JPEG   | 8-bit Huffman sequential and progressive, L/RGB/YCbCr/CMYK/YCCK; scaled decode below | `jpeg_encode(src, quality)` writes baseline 4:4:4; `jpeg_encode_420(src, quality)` writes baseline 4:2:0. Both take quality 1–100 |
+| GIF    | First image, or iterate a composited animation below                                 | `gif_encode(src)` writes one exact GIF89a frame; at most 256 RGBA colors, alpha 0/255, one transparent color                      |
+| WebP   | VP8, VP8L, ALPH; first frame of an animation                                         | `webp_encode(src)` writes lossless VP8L, up to 16,384 per side                                                                    |
+| BMP    | Indexed, RLE4/8, RGB and bitfields, top-down/bottom-up                               | `bmp_encode(src)` writes 32-bit V4 BGRA with explicit alpha mask                                                                  |
+| QOI    | RGB/RGBA, both colorspace hints                                                      | `qoi_encode(src)` writes RGBA with sRGB hint                                                                                      |
+| PPM    | P3/P6, comments and maxima 1–65,535                                                  | `ppm_encode(src)` writes binary P6, 8 bits/sample                                                                                 |
 
 For 4:2:0, each 2×2 group of pixels shares a pair of chroma samples.
 The encoder extends the last row and column at odd edges.
