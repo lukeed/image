@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BLOOD_VERSION: 0.0.21
+      BLOOD_INSTALL_SHA256: 56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          cache: false
+      - name: Install Blood
+        run: |
+          curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+          echo "$BLOOD_INSTALL_SHA256  install.sh" | sha256sum -c -
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: bun install --frozen-lockfile
+      - run: tidy check
+      - run: blood check
+      - run: bun run test
+      - run: bun run typecheck
