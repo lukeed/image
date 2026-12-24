@@ -6,6 +6,22 @@
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
+  "repository": "lukeed/image",
+  "author": {
+    "name": "Luke Edwards",
+    "email": "luke.edwards05@gmail.com",
+    "url": "https://lukeed.com"
+  },
+  "keywords": [
+    "decode",
+    "encode",
+    "image",
+    "jpeg",
+    "png",
+    "resize",
+    "wasm",
+    "webp"
+  ],
   "exports": {
     ".": {
       "types": "./index.d.ts",
