@@ -3,7 +3,7 @@
 Made by `bun run all`. Don't edit this file. The [readme](readme.md) explains the tasks.
 
 - AMD EPYC 9V45 96-Core Processor, 8 CPUs, linux x64
-- Load average: 3.0 at the start, 2.0 at the end
+- Load average: 0.3 at the start, 3.5 at the end
 - Node 26.15.1, Bun 1.5.0, Chromium 153.0.8010.12
 
 Times are medians, and lower is better.
@@ -14,47 +14,47 @@ Times are medians, and lower is better.
 
 | Library | jpeg | jpeg 16 MP | jpeg 16 MP progressive | png | png screenshot | webp lossy | webp lossless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **10.6 ms** | **112.4 ms** | **148.1 ms** | **11.6 ms** | **8.7 ms** | **34.6 ms** | **29.4 ms** |
-| @jsquash/* | 17.4 ms | 118.9 ms | 183.6 ms | 43.2 ms | 26.3 ms | 43.4 ms | 44.6 ms |
-| @cf-wasm/photon | 25.2 ms | 188.4 ms | 262.9 ms | 20.3 ms | 14.0 ms | 84.9 ms | 117.2 ms |
-| jpeg-js | 74.6 ms | 529.6 ms | 939.5 ms | — | — | — | — |
-| fast-png | — | — | — | 73.5 ms | 53.6 ms | — | — |
-| upng-js | — | — | — | 69.6 ms | 67.7 ms | — | — |
-| pngjs | — | — | — | 47.0 ms | 44.0 ms | — | — |
-| sharp (native) | 11.7 ms | 60.2 ms | 217.4 ms | 29.7 ms | 12.0 ms | 39.7 ms | 56.4 ms |
+| **@lukeed/image** | **9.6 ms** | **85.3 ms** | **121.3 ms** | **11.7 ms** | **9.6 ms** | **32.8 ms** | **29.3 ms** |
+| @jsquash/* | 17.2 ms | 119.0 ms | 182.9 ms | 42.7 ms | 30.3 ms | 43.2 ms | 44.3 ms |
+| @cf-wasm/photon | 24.9 ms | 187.8 ms | 258.7 ms | 20.7 ms | 13.8 ms | 85.2 ms | 116.3 ms |
+| jpeg-js | 74.5 ms | 513.9 ms | 958.4 ms | — | — | — | — |
+| fast-png | — | — | — | 75.6 ms | 51.4 ms | — | — |
+| upng-js | — | — | — | 68.9 ms | 70.0 ms | — | — |
+| pngjs | — | — | — | 47.6 ms | 42.8 ms | — | — |
+| sharp (native) | 11.5 ms | 61.1 ms | 208.1 ms | 29.2 ms | 12.2 ms | 40.6 ms | 56.5 ms |
 
 ### Encode
 
 | Library | jpeg | jpeg 16 MP | png | png screenshot | webp | webp 16 MP | webp lossless | webp lossless screenshot |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **13.7 ms** | **110.5 ms** | **35.5 ms** | **26.8 ms** | **215.7 ms** | **1182.6 ms** | **681.7 ms** | **641.6 ms** |
-| @jsquash/* | 364.3 ms | 1559.3 ms | 25.4 ms | 17.5 ms | 219.0 ms | 1210.7 ms | 1146.1 ms | 578.4 ms |
-| @jsquash/* (baseline) | 304.3 ms | 1067.1 ms | — | — | — | — | — | — |
-| @cf-wasm/photon | 63.3 ms | 411.2 ms | 76.1 ms | 88.1 ms | — | — | 22.0 ms | 16.5 ms |
-| jpeg-js | 126.5 ms | 561.9 ms | — | — | — | — | — | — |
-| fast-png | — | — | 219.8 ms | 126.9 ms | — | — | — | — |
-| upng-js | — | — | 851.7 ms | 217.8 ms | — | — | — | — |
-| pngjs | — | — | 180.5 ms | 162.0 ms | — | — | — | — |
-| sharp (native) | 19.7 ms | 105.2 ms | 119.8 ms | 17.6 ms | 196.9 ms | 1045.8 ms | 1177.6 ms | 765.8 ms |
+| **@lukeed/image** | **13.9 ms** | **82.8 ms** | **34.5 ms** | **26.1 ms** | **216.1 ms** | **1144.4 ms** | **687.5 ms** | **644.3 ms** |
+| @jsquash/* | 364.1 ms | 1574.1 ms | 25.4 ms | 17.3 ms | 220.6 ms | 1211.3 ms | 1151.9 ms | 580.9 ms |
+| @jsquash/* (baseline) | 303.1 ms | 1066.1 ms | — | — | — | — | — | — |
+| @cf-wasm/photon | 63.0 ms | 413.0 ms | 77.7 ms | 87.8 ms | — | — | 22.2 ms | 16.3 ms |
+| jpeg-js | 127.3 ms | 562.9 ms | — | — | — | — | — | — |
+| fast-png | — | — | 216.5 ms | 120.5 ms | — | — | — | — |
+| upng-js | — | — | 850.5 ms | 224.9 ms | — | — | — | — |
+| pngjs | — | — | 179.1 ms | 153.2 ms | — | — | — | — |
+| sharp (native) | 20.4 ms | 108.8 ms | 120.5 ms | 17.9 ms | 202.0 ms | 1039.7 ms | 1183.0 ms | 756.6 ms |
 
 ### Resize
 
 | Library | 16 MP to 1600 | 16 MP to 320 |
 | --- | ---: | ---: |
-| **@lukeed/image** | **212.1 ms** | **189.2 ms** |
-| @jsquash/* | 240.0 ms | 167.1 ms |
-| @cf-wasm/photon | 187.7 ms | 159.1 ms |
-| pica | 178.9 ms | 135.3 ms |
-| sharp (native) | 60.1 ms | 57.1 ms |
+| **@lukeed/image** | **86.7 ms** | **64.5 ms** |
+| @jsquash/* | 244.3 ms | 168.5 ms |
+| @cf-wasm/photon | 189.8 ms | 160.3 ms |
+| pica | 178.2 ms | 134.5 ms |
+| sharp (native) | 59.8 ms | 57.4 ms |
 
 ### File to file
 
 | Library | jpeg 16 MP to jpeg 1600 | jpeg 16 MP to jpeg 320 | png to jpeg | png to webp |
 | --- | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **201.5 ms** | **32.5 ms** | **25.0 ms** | **229.0 ms** |
-| @jsquash/* | 560.4 ms | 298.8 ms | 406.7 ms | 261.5 ms |
-| @cf-wasm/photon | 389.6 ms | 318.0 ms | 82.9 ms | — |
-| sharp (native) | 37.5 ms | 22.5 ms | 35.4 ms | 224.6 ms |
+| **@lukeed/image** | **69.4 ms** | **20.6 ms** | **24.5 ms** | **227.0 ms** |
+| @jsquash/* | 561.6 ms | 297.1 ms | 404.3 ms | 261.9 ms |
+| @cf-wasm/photon | 386.3 ms | 317.5 ms | 82.9 ms | — |
+| sharp (native) | 36.6 ms | 22.3 ms | 35.1 ms | 222.1 ms |
 
 ## Bun
 
@@ -62,43 +62,43 @@ Times are medians, and lower is better.
 
 | Library | jpeg | jpeg 16 MP | jpeg 16 MP progressive | png | png screenshot | webp lossy | webp lossless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **13.7 ms** | **101.7 ms** | **181.6 ms** | **14.8 ms** | **13.3 ms** | **37.1 ms** | **30.6 ms** |
-| @jsquash/* | 18.8 ms | 125.5 ms | 186.5 ms | 44.0 ms | 30.4 ms | 45.8 ms | 44.4 ms |
-| @cf-wasm/photon | 27.7 ms | 189.2 ms | 264.7 ms | 22.6 ms | 16.9 ms | 88.3 ms | 117.9 ms |
-| jpeg-js | 65.8 ms | 439.4 ms | 684.8 ms | — | — | — | — |
-| fast-png | — | — | — | 114.5 ms | 96.4 ms | — | — |
-| upng-js | — | — | — | 61.5 ms | 59.2 ms | — | — |
+| **@lukeed/image** | **14.0 ms** | **90.7 ms** | **154.0 ms** | **14.5 ms** | **12.5 ms** | **37.2 ms** | **30.5 ms** |
+| @jsquash/* | 18.8 ms | 125.8 ms | 182.8 ms | 44.3 ms | 30.4 ms | 45.0 ms | 45.2 ms |
+| @cf-wasm/photon | 27.4 ms | 188.8 ms | 259.6 ms | 22.3 ms | 16.8 ms | 87.7 ms | 120.2 ms |
+| jpeg-js | 66.2 ms | 442.8 ms | 689.3 ms | — | — | — | — |
+| fast-png | — | — | — | 114.1 ms | 95.7 ms | — | — |
+| upng-js | — | — | — | 59.2 ms | 54.3 ms | — | — |
 
 ### Encode
 
 | Library | jpeg | jpeg 16 MP | png | png screenshot | webp | webp 16 MP | webp lossless | webp lossless screenshot |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **20.6 ms** | **165.1 ms** | **37.5 ms** | **28.8 ms** | **233.4 ms** | **1323.8 ms** | **715.3 ms** | **674.0 ms** |
-| @jsquash/* | 360.7 ms | 1657.7 ms | 28.5 ms | 17.3 ms | 282.7 ms | 1613.8 ms | 1266.9 ms | 675.8 ms |
-| @jsquash/* (baseline) | 309.9 ms | 1087.3 ms | — | — | — | — | — | — |
-| @cf-wasm/photon | 67.3 ms | 447.9 ms | 81.0 ms | 93.2 ms | — | — | 22.6 ms | 14.5 ms |
-| jpeg-js | 100.9 ms | 523.3 ms | — | — | — | — | — | — |
-| fast-png | — | — | 233.8 ms | 189.6 ms | — | — | — | — |
-| upng-js | — | — | 713.0 ms | 164.4 ms | — | — | — | — |
-| Bun.Image (native) | 7.7 ms | 51.0 ms | 31.4 ms | 20.1 ms | 47.5 ms | 252.0 ms | 304.6 ms | 104.7 ms |
+| **@lukeed/image** | **20.1 ms** | **125.0 ms** | **38.1 ms** | **28.1 ms** | **234.6 ms** | **1270.2 ms** | **727.0 ms** | **673.5 ms** |
+| @jsquash/* | 361.2 ms | 1670.4 ms | 28.5 ms | 17.7 ms | 280.3 ms | 1591.6 ms | 1245.6 ms | 678.4 ms |
+| @jsquash/* (baseline) | 308.1 ms | 1078.7 ms | — | — | — | — | — | — |
+| @cf-wasm/photon | 67.5 ms | 435.3 ms | 81.5 ms | 92.5 ms | — | — | 22.1 ms | 14.1 ms |
+| jpeg-js | 99.2 ms | 515.7 ms | — | — | — | — | — | — |
+| fast-png | — | — | 236.2 ms | 192.4 ms | — | — | — | — |
+| upng-js | — | — | 712.7 ms | 153.2 ms | — | — | — | — |
+| Bun.Image (native) | 7.7 ms | 50.8 ms | 31.4 ms | 20.0 ms | 47.3 ms | 253.5 ms | 304.0 ms | 105.4 ms |
 
 ### Resize
 
 | Library | 16 MP to 1600 | 16 MP to 320 |
 | --- | ---: | ---: |
-| **@lukeed/image** | **213.7 ms** | **193.0 ms** |
-| @jsquash/* | 253.9 ms | 183.0 ms |
-| @cf-wasm/photon | 208.5 ms | 172.2 ms |
-| pica | 239.4 ms | 152.7 ms |
+| **@lukeed/image** | **97.2 ms** | **73.8 ms** |
+| @jsquash/* | 252.7 ms | 181.6 ms |
+| @cf-wasm/photon | 199.4 ms | 168.4 ms |
+| pica | 239.2 ms | 153.2 ms |
 
 ### File to file
 
 | Library | jpeg 16 MP to jpeg 1600 | jpeg 16 MP to jpeg 320 | png to jpeg | png to webp |
 | --- | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **207.6 ms** | **34.4 ms** | **31.9 ms** | **246.0 ms** |
-| @jsquash/* | 586.5 ms | 321.3 ms | 404.4 ms | 336.3 ms |
-| @cf-wasm/photon | 412.9 ms | 330.1 ms | 88.1 ms | — |
-| Bun.Image (native) | 17.0 ms | 8.3 ms | 9.4 ms | 50.4 ms |
+| **@lukeed/image** | **85.4 ms** | **21.6 ms** | **31.0 ms** | **245.4 ms** |
+| @jsquash/* | 586.1 ms | 320.3 ms | 408.6 ms | 329.2 ms |
+| @cf-wasm/photon | 407.8 ms | 327.0 ms | 86.9 ms | — |
+| Bun.Image (native) | 17.0 ms | 8.2 ms | 9.4 ms | 50.8 ms |
 
 ## Chromium
 
@@ -106,45 +106,45 @@ Times are medians, and lower is better.
 
 | Library | jpeg | jpeg 16 MP | jpeg 16 MP progressive | png | png screenshot | webp lossy | webp lossless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **12.3 ms** | **107.7 ms** | **149.2 ms** | **14.6 ms** | **12.7 ms** | **35.4 ms** | **32.9 ms** |
-| @jsquash/* | 20.5 ms | 131.6 ms | 196.2 ms | 44.7 ms | 29.2 ms | 48.2 ms | 49.4 ms |
-| @cf-wasm/photon | 27.9 ms | 188.7 ms | 258.4 ms | 23.4 ms | 17.9 ms | 88.7 ms | 121.9 ms |
-| jpeg-js | 83.4 ms | 727.4 ms | 1198.7 ms | — | — | — | — |
-| fast-png | — | — | — | 95.0 ms | 81.9 ms | — | — |
-| upng-js | — | — | — | 80.4 ms | 65.1 ms | — | — |
-| Browser (Canvas) | 20.9 ms | 111.4 ms | 219.8 ms | 39.9 ms | 29.6 ms | 35.8 ms | 59.7 ms |
+| **@lukeed/image** | **12.4 ms** | **80.0 ms** | **121.4 ms** | **14.6 ms** | **12.6 ms** | **36.1 ms** | **31.5 ms** |
+| @jsquash/* | 21.1 ms | 139.1 ms | 198.2 ms | 45.1 ms | 28.7 ms | 47.8 ms | 49.0 ms |
+| @cf-wasm/photon | 27.8 ms | 191.6 ms | 263.6 ms | 23.2 ms | 18.0 ms | 89.0 ms | 121.8 ms |
+| jpeg-js | 81.9 ms | 729.4 ms | 1183.6 ms | — | — | — | — |
+| fast-png | — | — | — | 94.0 ms | 80.7 ms | — | — |
+| upng-js | — | — | — | 86.2 ms | 64.7 ms | — | — |
+| Browser (Canvas) | 21.2 ms | 112.4 ms | 217.0 ms | 39.5 ms | 29.7 ms | 35.8 ms | 60.0 ms |
 
 ### Encode
 
 | Library | jpeg | jpeg 16 MP | png | png screenshot | webp | webp 16 MP | webp lossless | webp lossless screenshot |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **14.0 ms** | **109.9 ms** | **35.5 ms** | **27.2 ms** | **215.7 ms** | **1184.9 ms** | **684.0 ms** | **647.9 ms** |
-| @jsquash/* | 363.1 ms | 1583.1 ms | 26.9 ms | 17.5 ms | 222.7 ms | 1187.2 ms | 1155.4 ms | 589.0 ms |
-| @jsquash/* (baseline) | 306.7 ms | 1071.1 ms | — | — | — | — | — | — |
-| @cf-wasm/photon | 62.1 ms | 402.9 ms | 78.9 ms | 90.1 ms | — | — | 23.2 ms | 16.5 ms |
-| jpeg-js | 113.4 ms | 527.7 ms | — | — | — | — | — | — |
-| fast-png | — | — | 262.8 ms | 142.3 ms | — | — | — | — |
-| upng-js | — | — | 879.9 ms | 239.4 ms | — | — | — | — |
-| Browser (Canvas) | 19.5 ms | 115.9 ms | 88.1 ms | 24.1 ms | 201.0 ms | 1014.6 ms | 179.8 ms | 95.3 ms |
+| **@lukeed/image** | **14.4 ms** | **82.9 ms** | **36.4 ms** | **26.2 ms** | **215.3 ms** | **1163.8 ms** | **695.2 ms** | **643.7 ms** |
+| @jsquash/* | 362.1 ms | 1589.0 ms | 27.0 ms | 17.5 ms | 221.0 ms | 1184.3 ms | 1158.3 ms | 576.6 ms |
+| @jsquash/* (baseline) | 304.1 ms | 1063.9 ms | — | — | — | — | — | — |
+| @cf-wasm/photon | 61.7 ms | 399.4 ms | 78.7 ms | 91.1 ms | — | — | 23.2 ms | 16.4 ms |
+| jpeg-js | 113.2 ms | 522.5 ms | — | — | — | — | — | — |
+| fast-png | — | — | 269.0 ms | 140.5 ms | — | — | — | — |
+| upng-js | — | — | 885.2 ms | 235.8 ms | — | — | — | — |
+| Browser (Canvas) | 19.8 ms | 117.1 ms | 88.8 ms | 24.6 ms | 200.4 ms | 1020.3 ms | 183.2 ms | 96.5 ms |
 
 ### Resize
 
 | Library | 16 MP to 1600 | 16 MP to 320 |
 | --- | ---: | ---: |
-| **@lukeed/image** | **212.7 ms** | **189.0 ms** |
-| @jsquash/* | 258.5 ms | 176.5 ms |
-| @cf-wasm/photon | 189.4 ms | 158.7 ms |
-| pica | 182.0 ms | 127.6 ms |
-| Browser (Canvas) | 23.7 ms | 6.8 ms |
+| **@lukeed/image** | **85.6 ms** | **64.4 ms** |
+| @jsquash/* | 260.0 ms | 177.3 ms |
+| @cf-wasm/photon | 187.6 ms | 159.7 ms |
+| pica | 181.2 ms | 127.5 ms |
+| Browser (Canvas) | 23.9 ms | 6.7 ms |
 
 ### File to file
 
 | Library | jpeg 16 MP to jpeg 1600 | jpeg 16 MP to jpeg 320 | png to jpeg | png to webp |
 | --- | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **201.3 ms** | **32.6 ms** | **25.1 ms** | **226.4 ms** |
-| @jsquash/* | 589.4 ms | 319.9 ms | 408.5 ms | 266.2 ms |
-| @cf-wasm/photon | 387.6 ms | 319.3 ms | 81.3 ms | — |
-| Browser (Canvas) | 93.0 ms | 71.4 ms | 55.3 ms | 234.6 ms |
+| **@lukeed/image** | **75.9 ms** | **21.2 ms** | **25.0 ms** | **226.7 ms** |
+| @jsquash/* | 589.9 ms | 323.6 ms | 408.7 ms | 268.4 ms |
+| @cf-wasm/photon | 386.5 ms | 316.1 ms | 82.5 ms | — |
+| Browser (Canvas) | 96.4 ms | 73.0 ms | 54.2 ms | 234.9 ms |
 
 ## Peak memory
 
@@ -154,77 +154,77 @@ The most that one call adds to the process, on top of its input. Each task runs 
 
 | Library | jpeg | jpeg 16 MP | jpeg 16 MP progressive | png | png screenshot | webp lossy | webp lossless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **18 MB** | **140 MB** | **145 MB** | **20 MB** | **42 MB** | **18 MB** | **21 MB** |
-| @jsquash/* | 14 MB | 138 MB | 239 MB | 18 MB | 52 MB | 16 MB | 18 MB |
-| @cf-wasm/photon | 29 MB | 255 MB | 329 MB | 19 MB | 69 MB | 27 MB | 24 MB |
-| jpeg-js | 39 MB | 442 MB | 689 MB | — | — | — | — |
-| fast-png | — | — | — | 42 MB | 76 MB | — | — |
-| upng-js | — | — | — | 30 MB | 47 MB | — | — |
-| pngjs | — | — | — | 34 MB | 64 MB | — | — |
+| **@lukeed/image** | **18 MB** | **75 MB** | **79 MB** | **19 MB** | **42 MB** | **16 MB** | **20 MB** |
+| @jsquash/* | 14 MB | 138 MB | 239 MB | 16 MB | 51 MB | 17 MB | 18 MB |
+| @cf-wasm/photon | 25 MB | 256 MB | 335 MB | 21 MB | 70 MB | 27 MB | 21 MB |
+| jpeg-js | 42 MB | 445 MB | 713 MB | — | — | — | — |
+| fast-png | — | — | — | 40 MB | 76 MB | — | — |
+| upng-js | — | — | — | 31 MB | 54 MB | — | — |
+| pngjs | — | — | — | 35 MB | 66 MB | — | — |
 | sharp (native) | 11 MB | 75 MB | 172 MB | 10 MB | 22 MB | 19 MB | 21 MB |
 
 ### Node: encode
 
 | Library | jpeg | jpeg 16 MP | png | png screenshot | webp | webp 16 MP | webp lossless | webp lossless screenshot |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **8 MB** | **90 MB** | **15 MB** | **43 MB** | **8 MB** | **105 MB** | **13 MB** | **58 MB** |
-| @jsquash/* | 16 MB | 276 MB | 12 MB | 26 MB | 23 MB | 179 MB | 61 MB | 126 MB |
-| @jsquash/* (baseline) | 16 MB | 268 MB | — | — | — | — | — | — |
-| @cf-wasm/photon | 5 MB | 75 MB | 12 MB | 22 MB | — | — | 24 MB | 66 MB |
-| jpeg-js | 149 MB | 112 MB | — | — | — | — | — | — |
-| fast-png | — | — | 18 MB | 40 MB | — | — | — | — |
-| upng-js | — | — | 17 MB | 35 MB | — | — | — | — |
-| pngjs | — | — | 15 MB | 18 MB | — | — | — | — |
-| sharp (native) | 13 MB | 103 MB | 9 MB | 5 MB | 16 MB | 113 MB | 67 MB | 114 MB |
+| **@lukeed/image** | **6 MB** | **26 MB** | **17 MB** | **22 MB** | **8 MB** | **42 MB** | **13 MB** | **60 MB** |
+| @jsquash/* | 16 MB | 286 MB | 12 MB | 30 MB | 23 MB | 181 MB | 49 MB | 123 MB |
+| @jsquash/* (baseline) | 15 MB | 272 MB | — | — | — | — | — | — |
+| @cf-wasm/photon | 4 MB | 75 MB | 12 MB | 22 MB | — | — | 23 MB | 72 MB |
+| jpeg-js | 152 MB | 114 MB | — | — | — | — | — | — |
+| fast-png | — | — | 28 MB | 41 MB | — | — | — | — |
+| upng-js | — | — | 19 MB | 35 MB | — | — | — | — |
+| pngjs | — | — | 16 MB | 19 MB | — | — | — | — |
+| sharp (native) | 13 MB | 103 MB | 8 MB | 5 MB | 16 MB | 113 MB | 44 MB | 114 MB |
 
 ### Node: resize
 
 | Library | 16 MP to 1600 | 16 MP to 320 |
 | --- | ---: | ---: |
-| **@lukeed/image** | **151 MB** | **135 MB** |
-| @jsquash/* | 452 MB | 345 MB |
-| @cf-wasm/photon | 165 MB | 88 MB |
+| **@lukeed/image** | **11 MB** | **5 MB** |
+| @jsquash/* | 452 MB | 346 MB |
+| @cf-wasm/photon | 164 MB | 84 MB |
 | pica | 118 MB | 76 MB |
-| sharp (native) | 29 MB | 9 MB |
+| sharp (native) | 30 MB | 8 MB |
 
 ### Node: file to file
 
 | Library | jpeg 16 MP to jpeg 1600 | jpeg 16 MP to jpeg 320 | png to jpeg | png to webp |
 | --- | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **17 MB** | **14 MB** | **14 MB** | **13 MB** |
-| @jsquash/* | 620 MB | 484 MB | 30 MB | 27 MB |
-| @cf-wasm/photon | 208 MB | 131 MB | 13 MB | — |
-| sharp (native) | 22 MB | 3 MB | 15 MB | 13 MB |
+| **@lukeed/image** | **15 MB** | **12 MB** | **15 MB** | **14 MB** |
+| @jsquash/* | 620 MB | 485 MB | 29 MB | 29 MB |
+| @cf-wasm/photon | 211 MB | 134 MB | 14 MB | — |
+| sharp (native) | 22 MB | 4 MB | 16 MB | 13 MB |
 
 ### Bun: decode
 
 | Library | jpeg | jpeg 16 MP | jpeg 16 MP progressive | png | png screenshot | webp lossy | webp lossless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **17 MB** | **141 MB** | **141 MB** | **24 MB** | **43 MB** | **28 MB** | **29 MB** |
-| @jsquash/* | 17 MB | 140 MB | 241 MB | 25 MB | 57 MB | 23 MB | 22 MB |
-| @cf-wasm/photon | 32 MB | 261 MB | 318 MB | 25 MB | 72 MB | 35 MB | 24 MB |
-| jpeg-js | 51 MB | 282 MB | 442 MB | — | — | — | — |
-| fast-png | — | — | — | 65 MB | 81 MB | — | — |
-| upng-js | — | — | — | 53 MB | 57 MB | — | — |
+| **@lukeed/image** | **16 MB** | **78 MB** | **77 MB** | **25 MB** | **43 MB** | **28 MB** | **29 MB** |
+| @jsquash/* | 18 MB | 141 MB | 242 MB | 25 MB | 57 MB | 24 MB | 22 MB |
+| @cf-wasm/photon | 31 MB | 259 MB | 318 MB | 24 MB | 71 MB | 39 MB | 25 MB |
+| jpeg-js | 53 MB | 281 MB | 442 MB | — | — | — | — |
+| fast-png | — | — | — | 66 MB | 81 MB | — | — |
+| upng-js | — | — | — | 50 MB | 57 MB | — | — |
 
 ### Bun: encode
 
 | Library | jpeg | jpeg 16 MP | png | png screenshot | webp | webp 16 MP | webp lossless | webp lossless screenshot |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **14 MB** | **89 MB** | **25 MB** | **41 MB** | **17 MB** | **110 MB** | **16 MB** | **59 MB** |
-| @jsquash/* | 16 MB | 276 MB | 25 MB | 33 MB | 35 MB | 181 MB | 54 MB | 125 MB |
-| @jsquash/* (baseline) | 26 MB | 280 MB | — | — | — | — | — | — |
-| @cf-wasm/photon | 8 MB | 76 MB | 17 MB | 25 MB | — | — | 36 MB | 77 MB |
-| jpeg-js | 52 MB | 38 MB | — | — | — | — | — | — |
-| fast-png | — | — | 76 MB | 51 MB | — | — | — | — |
-| upng-js | — | — | 55 MB | 39 MB | — | — | — | — |
-| Bun.Image (native) | 15 MB | 135 MB | 25 MB | 37 MB | 20 MB | 173 MB | 29 MB | 85 MB |
+| **@lukeed/image** | **12 MB** | **28 MB** | **21 MB** | **26 MB** | **13 MB** | **45 MB** | **19 MB** | **61 MB** |
+| @jsquash/* | 16 MB | 276 MB | 23 MB | 33 MB | 34 MB | 181 MB | 55 MB | 125 MB |
+| @jsquash/* (baseline) | 27 MB | 281 MB | — | — | — | — | — | — |
+| @cf-wasm/photon | 9 MB | 76 MB | 17 MB | 23 MB | — | — | 36 MB | 65 MB |
+| jpeg-js | 51 MB | 38 MB | — | — | — | — | — | — |
+| fast-png | — | — | 74 MB | 51 MB | — | — | — | — |
+| upng-js | — | — | 54 MB | 40 MB | — | — | — | — |
+| Bun.Image (native) | 15 MB | 134 MB | 27 MB | 37 MB | 20 MB | 173 MB | 31 MB | 87 MB |
 
 ### Bun: resize
 
 | Library | 16 MP to 1600 | 16 MP to 320 |
 | --- | ---: | ---: |
-| **@lukeed/image** | **150 MB** | **139 MB** |
+| **@lukeed/image** | **13 MB** | **8 MB** |
 | @jsquash/* | 452 MB | 348 MB |
 | @cf-wasm/photon | 167 MB | 86 MB |
 | pica | 118 MB | 77 MB |
@@ -233,10 +233,10 @@ The most that one call adds to the process, on top of its input. Each task runs 
 
 | Library | jpeg 16 MP to jpeg 1600 | jpeg 16 MP to jpeg 320 | png to jpeg | png to webp |
 | --- | ---: | ---: | ---: | ---: |
-| **@lukeed/image** | **23 MB** | **16 MB** | **23 MB** | **18 MB** |
-| @jsquash/* | 623 MB | 490 MB | 32 MB | 44 MB |
-| @cf-wasm/photon | 214 MB | 153 MB | 15 MB | — |
-| Bun.Image (native) | 25 MB | 3 MB | 4 MB | 10 MB |
+| **@lukeed/image** | **20 MB** | **15 MB** | **23 MB** | **17 MB** |
+| @jsquash/* | 623 MB | 488 MB | 31 MB | 45 MB |
+| @cf-wasm/photon | 214 MB | 153 MB | 16 MB | — |
+| Bun.Image (native) | 25 MB | 3 MB | 4 MB | 9 MB |
 
 ## Lossless output size
 
@@ -283,7 +283,7 @@ PSNR against an exact Lanczos3 in 64-bit floats. Higher is better.
 
 | Library | Photo | Photo with alpha |
 | --- | ---: | ---: |
-| **@lukeed/image** | **57.8 dB** | **57.4 dB** |
+| **@lukeed/image** | **58.4 dB** | **57.8 dB** |
 | @jsquash/* | 52.4 dB | 53.2 dB |
 | @cf-wasm/photon | 87.6 dB | 65.6 dB |
 | pica | 67.4 dB | 66.3 dB |
@@ -307,11 +307,11 @@ The lowest PSNR against sharp, which uses libjpeg-turbo and libwebp.
 
 | Library | Raw | Gzip |
 | --- | ---: | ---: |
-| **@lukeed/image** | **1123 kB** | **394 kB** |
-| **@lukeed/image/jpeg** | **226 kB** | **65 kB** |
-| **@lukeed/image/png** | **372 kB** | **151 kB** |
-| **@lukeed/image/webp** | **380 kB** | **128 kB** |
-| **@lukeed/image/resize** | **121 kB** | **38 kB** |
+| **@lukeed/image** | **1042 kB** | **373 kB** |
+| **@lukeed/image/jpeg** | **225 kB** | **65 kB** |
+| **@lukeed/image/png** | **380 kB** | **154 kB** |
+| **@lukeed/image/webp** | **379 kB** | **129 kB** |
+| **@lukeed/image/resize** | **34 kB** | **15 kB** |
 | @jsquash/* (all) | 1117 kB | 391 kB |
 | @jsquash/* (JPEG and resize) | 453 kB | 136 kB |
 | @cf-wasm/photon | 1596 kB | 618 kB |
