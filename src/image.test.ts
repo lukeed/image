@@ -715,6 +715,25 @@ test("nearest samples whole pixels across row batches", async () => {
   }
 });
 
+test("inspect skips whole JPEG segments, not embedded markers", async () => {
+  let bytes = EXIF.jpeg(picture(61, 45), tiff(6, true));
+  let block = new Uint8Array(8194);
+  block.set([0xff, 0xe2, 0x20, 0, 0xff, 0xda]);
+  let scan = Buffer.from(bytes).indexOf(Uint8Array.of(0xff, 0xda));
+  let exif = bytes.subarray(2, 38);
+  let file = join(
+    bytes.subarray(0, 2),
+    block,
+    bytes.subarray(38, scan),
+    exif,
+    bytes.subarray(scan),
+  );
+  let expected = image.inspect(bytes);
+  expect(image.inspect(file)).toEqual(expected);
+  expect((await Jpeg.init()).inspect(file)).toEqual(expected);
+  expect(image.decode(file)).toEqual(image.decode(bytes));
+});
+
 test("a damaged orientation is ignored", () => {
   let source = picture(48, 35);
   for (let exif of [
