@@ -176,6 +176,17 @@ test("lossy webp", () => {
   expect(image.webp(source)).toEqual(image.webp(source, { quality: 80 }));
 });
 
+test("WebP prediction on solid and varied tiles", () => {
+  let source = picture(137, 97, true);
+  for (let y = 0; y < source.height; y++)
+    for (let x = 0; x < 68; x++)
+      source.data.set([31, 63, y, y < 3 ? 0 : 255], (y * source.width + x) * 4);
+  let exact = image.webp(source, { lossless: true });
+  expect(image.decode(exact)).toEqual(source);
+  expect(crc32(exact)).toBe(2469309363);
+  expect(crc32(image.webp(source))).toBe(370986933);
+});
+
 test("lossy webp keeps alpha exact", () => {
   let source = picture(61, 47, true);
   let bytes = image.webp(source, { quality: 10 });

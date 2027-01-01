@@ -31,7 +31,7 @@ pub fn encode_alpha(alpha: [u8], w: u32, h: u32) -> Vec<u8> {
 fn encode_words(move px: Vec<u32>, w: u32, h: u32, opaque: bool) -> Vec<u8> {
     let width = w.to_u64()
     let height = h.to_u64()
-    let logs = Logs.new()
+    let logs = Logs.new(px.len())
     let best: Vec<u8> = []
     let colors = palette(px)
     if colors is .Some(table) {

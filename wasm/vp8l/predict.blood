@@ -118,6 +118,11 @@ fn minus(a: u32, b: u32) -> u32 {
 @inline
 @overflow(wrap)
 fn single(mode: u32, px: [u8], at: u64, width: u64) -> u32 {
+    if mode == 0 { return 0xff00_0000 }
+    if mode == 1 { return std.bytes.load_u32_le(px, (at - 1) * 4) }
+    if mode == 2 { return std.bytes.load_u32_le(px, (at - width) * 4) }
+    if mode == 3 { return std.bytes.load_u32_le(px, (at - width + 1) * 4) }
+    if mode == 4 { return std.bytes.load_u32_le(px, (at - width - 1) * 4) }
     let near = [0u8; 48]
     let out = [0u8; 16]
     for (to, from) in [(0u64, at - width - 1), (4, at - width), (8, at - width + 1), (16, at - 1)] {
@@ -138,6 +143,12 @@ fn predict(px: [u8], width: u64, height: u64, bits: u32, mut prices: Prices) -> 
     for row in 0..rows {
         let top = row * side
         let bottom = std.num.min(top + side, height)
+        let cheapest: u32 = 0
+        for c in 0..4u64 {
+            let best = std.u32.MAX
+            for i in 0..256u64 { best = std.num.min(best, prices.bits[c * 256 + i]) }
+            cheapest += best
+        }
         for col in 0..cols {
             let left = col * side
             let right = std.num.min(left + side, width)
@@ -146,8 +157,10 @@ fn predict(px: [u8], width: u64, height: u64, bits: u32, mut prices: Prices) -> 
             let low = std.u32.MAX
             let beside = if col > 0 { (modes[modes.len() - 1] >> 8) & 15 } else { 99 }
             let above = if row > 0 { (modes[modes.len() - cols] >> 8) & 15 } else { 99 }
+            let minimum = ((right - from) * (bottom - std.num.max(top, 1))).to_u32() * cheapest
             for mode in 0..14u32 {
                 let sum: u32 = if mode == beside || mode == above { 0 } else { 40 }
+                if sum + minimum >= low { continue }
                 for y in std.num.max(top, 1)..bottom {
                     let at = y * width + from
                     let end = y * width + right
@@ -167,12 +180,25 @@ fn predict(px: [u8], width: u64, height: u64, bits: u32, mut prices: Prices) -> 
                 if sum < low {
                     low = sum
                     pick = mode
+                    if low == minimum { break }
                 }
             }
             modes.push(0xff00_0000 | (pick << 8))
             for y in top..bottom {
                 let at = y * width + left
                 let end = y * width + right
+                if y > 0 && left > 0 {
+                    while at + 4 <= end && (at + 4) * 4 + 4 <= px.len() {
+                        let words = [0u8; 16]
+                        std.simd.u8x16.store(lanes(px, at) - guess(pick, px, at, width), mut words, 0)
+                        for i in 0..4u64 {
+                            let error = std.bytes.load_u32_le(words, i * 4)
+                            prices.note(error)
+                            out[at + i] = error
+                        }
+                        at += 4
+                    }
+                }
                 while at < end {
                     let x = at - y * width
                     let value = std.bytes.load_u32_le(px, at * 4)
@@ -210,7 +236,11 @@ fn decorrelate(mut px: [u32], width: u64, height: u64, bits: u32, mut prices: Pr
         for col in 0..cols {
             tile.clear()
             for y in row * side..std.num.min((row + 1) * side, height) {
-                for x in col * side..std.num.min((col + 1) * side, width) { tile.push(px[y * width + x]) }
+                for x in col * side..std.num.min((col + 1) * side, width) {
+                    let v = px[y * width + x]
+                    // When green and red are zero every scale has the same cost here.
+                    if v & 0x00ff_ff00 != 0 { tile.push(v) }
+                }
             }
             let red: i32 = 0
             let low = red_cost(tile, prices, 0)
