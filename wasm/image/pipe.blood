@@ -48,6 +48,7 @@ impl image.Rows for Pipe {
         p.live = try { p.start(job, w, h)?; true } catch { e => { p.fault = .Some(e); false } }
         p.live
     }
+    fn color(p: Pipe, mut rows: [u8]) { image.Rows.color(p.screen, mut rows) }
     fn push(mut p: Pipe, rows: [u8]) {
         if p.resize.len() > 0 { p.resize[0].push(rows, mut p.target) } else { image.Rows.push(mut p.target, rows) }
     }
@@ -93,6 +94,8 @@ fn Pipe.finish(move p: Pipe, w: u32, h: u32, move pixels: Vec<u8>) -> Vec<u8> fa
     let job = p.job ?? fail .Unsupported
     if p.fault is .Some(e) { fail e }
     if !p.live {
+        let rows = pixels.view_of_mut()
+        image.Rows.color(p.screen, mut rows)
         if image.Rows.open(mut p, w, h) {
             image.Rows.push(mut p, pixels)
         } else {

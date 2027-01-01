@@ -46,7 +46,7 @@ export class Jpeg {
     return inspect(this.#engine, jpegHeader(bytes));
   }
 
-  /** Decodes the image. It does not apply color profiles. */
+  /** Decodes the image to RGBA. */
   decode(bytes: Uint8Array, options?: JpegDecodeOptions): Pixels {
     return decode(this.#engine, bytes, options);
   }

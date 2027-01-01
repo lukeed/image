@@ -41,6 +41,12 @@ export type DecodeOptions = {
    * @default true
    */
   orient?: boolean;
+  /**
+   * Converts supported embedded ICC profiles to sRGB before resizing.
+   *
+   * @default true
+   */
+  icc?: boolean;
 };
 
 export type JpegDecodeOptions = DecodeOptions & {
@@ -107,7 +113,13 @@ type Source = [width: number, height: number];
 export type Read = {
   inspect(...input: Input): number;
   decode(
-    ...input: [...Input, limit: number, scale: number, orient: number]
+    ...input: [
+      ...Input,
+      limit: number,
+      scale: number,
+      orient: number,
+      icc: number,
+    ]
   ): number;
 };
 export type WriteJpeg = {
@@ -174,12 +186,12 @@ export function decode(
   bytes: Uint8Array,
   options: JpegDecodeOptions = {},
 ): Pixels {
-  let { limit = LIMIT, scale = 1, orient = true } = options;
+  let { limit = LIMIT, scale = 1, orient = true, icc = true } = options;
   checkLimit(limit);
   if (![1, 0.5, 0.25, 0.125].includes(scale))
     throw new RangeError(`Invalid scale: ${scale}`);
   let [data, head] = run(engine, bytes, (wasm, ...input) =>
-    wasm.decode(...input, limit, scale * 8, orient ? 1 : 0),
+    wasm.decode(...input, limit, scale * 8, orient ? 1 : 0, icc ? 1 : 0),
   );
   let { width, height } = info(head);
   return { width, height, data: new Uint8ClampedArray(data.buffer) };

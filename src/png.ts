@@ -32,7 +32,7 @@ export class Png {
     return inspect(this.#engine, bytes);
   }
 
-  /** Decodes the image. It does not apply color profiles. */
+  /** Decodes the image to RGBA. */
   decode(bytes: Uint8Array, options?: DecodeOptions): Pixels {
     return decode(this.#engine, bytes, options);
   }

@@ -110,11 +110,11 @@ priv fn decode_bands<S: image.Rows>(
         }
         if my > 0 {
             paint(painter, components, plans[0..count], meta, out_w, (my - 1) * tall, my * tall, bias, steps, mut chroma, mut dst, base)
-            base = image.rows_ready(mut sink, live, dst, base, (my * tall).to_u64(), row_bytes)
+            base = image.rows_ready(mut sink, live, mut dst, base, (my * tall).to_u64(), row_bytes)
         }
     }
     paint(painter, components, plans[0..count], meta, out_w, (mcu_rows - 1) * tall, out_h, bias, steps, mut chroma, mut dst, base)
-    let _ = image.rows_ready(mut sink, live, dst, base, out_h.to_u64(), row_bytes)
+    let _ = image.rows_ready(mut sink, live, mut dst, base, out_h.to_u64(), row_bytes)
 }
 
 priv fn transform_band(mut comp: Component, quant: [i32; 64], size: u32, conversion: image.JpegConversion, slot: u32) {

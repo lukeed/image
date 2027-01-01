@@ -1,0 +1,206 @@
+namespace shared
+
+/// Fixed-point contributions from each input channel, then the sRGB transfer curve.
+pub struct Color {
+    mix: Vec<i32>
+    output: Vec<u8>
+}
+
+@derive(Copy)
+struct Tag { start: u64, end: u64 }
+
+/// The inverse of the D50-adapted sRGB colorants, one row per output channel.
+const SRGB: [f64; 9] = [
+    3.133915286151213, -1.616938083720731, -0.490713317866361,
+    -0.978447821253938, 1.915880707874602, 0.033387465155406,
+    0.072024626253180, -0.229028863581017, 1.405715755733469,
+]
+
+// The sRGB parametric curve, as stored in ICC signed 16.16 values.
+const SRGB_G: f64 = 157289.0 / 65536.0
+const SRGB_A: f64 = 62119.0 / 65536.0
+const SRGB_B: f64 = 3417.0 / 65536.0
+const SRGB_C: f64 = 5072.0 / 65536.0
+const SRGB_D: f64 = 2651.0 / 65536.0
+
+fn color(data: [u8], gray: bool) -> Option<Color> {
+    if data.len() < 132 || data.len() > ICC_LIMIT || std.bytes.load_u32_be(data, 0).to_u64() != data.len() { return .None }
+    if (data[8] != 2 && data[8] != 4) || !data[36..40].eq(b"acsp") || !data[20..24].eq(b"XYZ ") { return .None }
+    let device = data[12..16]
+    if !device.eq(b"mntr") && !device.eq(b"scnr") && !device.eq(b"prtr") && !device.eq(b"spac") { return .None }
+    if gray && !data[16..20].eq(b"GRAY") { return .None }
+    if !gray && !data[16..20].eq(b"RGB ") { return .None }
+
+    let count = std.bytes.load_u32_be(data, 128).to_u64()
+    let first = 132 + count * 12
+    if count > 1024 || first > data.len() { return .None }
+    let tags = [Tag { start: 0, end: 0 }; 7]
+    for i in 0..count {
+        let at = 132 + i * 12
+        let name = data[at..at + 4]
+        let start = std.bytes.load_u32_be(data, at + 4).to_u64()
+        let size = std.bytes.load_u32_be(data, at + 8).to_u64()
+        if start < first || start % 4 != 0 || size < 8 || start + size > data.len() { return .None }
+        if name[0..3].eq(b"A2B") || name[0..3].eq(b"D2B") { return .None }
+        let id: u64 = if name.eq(b"rXYZ") { 0 } else if name.eq(b"gXYZ") { 1 } else if name.eq(b"bXYZ") { 2 }
+            else if name.eq(b"rTRC") { 3 } else if name.eq(b"gTRC") { 4 } else if name.eq(b"bTRC") { 5 }
+            else if name.eq(b"kTRC") { 6 } else { continue }
+        if tags[id].start != 0 { return .None }
+        for other in tags {
+            if other.start < start + size && start < other.end && (other.start != start || other.end != start + size) { return .None }
+        }
+        tags[id] = Tag { start, end: start + size }
+    }
+
+    let direct: [i32; 9] = [16384, 0, 0, 0, 16384, 0, 0, 0, 16384]
+    let matrix = if gray { direct } else {
+        let .Some(m) = coefficients(data, tags) else { return .None }
+        m
+    }
+    let simple = matrix == direct
+    let same = simple
+    let mix: Vec<i32> = Vec.with_capacity(if simple { 0 } else { 3 * 256 * 4 })
+    let output: Vec<u8> = if simple { Vec.with_capacity_u8(768) } else { transfer() }
+    let values = [0.0f32; 256]
+    let previous: u64 = 0
+    for i in 0..3u64 {
+        let tag = if gray { tags[6] } else { tags[i + 3] }
+        if tag.start == 0 { return .None }
+        if tag.start != previous && !curve(data[tag.start..tag.end], mut values) { return .None }
+        previous = tag.start
+        for v in 0..256u64 {
+            if simple {
+                let code = encode(values[v].to_f64())
+                if code != v.to_u8() { same = false }
+                output.push(code)
+            } else {
+                let value = (values[v] * 16384.0f32 + 0.5f32).to_i32()
+                for c in 0..3u64 { mix.push(value * matrix[3 * i + c]) }
+                mix.push(0)
+            }
+        }
+    }
+    if same { return .None }
+    .Some(Color { mix: move mix, output: move output })
+}
+
+fn coefficients(data: [u8], tags: [Tag; 7]) -> Option<[i32; 9]> {
+    let xyz = [0.0f64; 9]
+    for i in 0..3u64 {
+        let tag = data[tags[i].start..tags[i].end]
+        if tag.len() != 20 || !tag[0..4].eq(b"XYZ ") || std.bytes.load_u32_be(tag, 4) != 0 { return .None }
+        for c in 0..3u64 { xyz[i * 3 + c] = fixed(tag, 8 + c * 4) }
+    }
+    let det = xyz[0] * (xyz[4] * xyz[8] - xyz[5] * xyz[7]) + xyz[1] * (xyz[5] * xyz[6] - xyz[3] * xyz[8])
+        + xyz[2] * (xyz[3] * xyz[7] - xyz[4] * xyz[6])
+    if det.abs() < 0.000001 { return .None }
+    let matrix = [0i32; 9]
+    for c in 0..3u64 {
+        let row = c * 3
+        let sum: i32 = 0
+        for i in 0..3u64 {
+            let base = i * 3
+            let weight = SRGB[row] * xyz[base] + SRGB[row + 1] * xyz[base + 1] + SRGB[row + 2] * xyz[base + 2]
+            if weight.abs() >= 8.0 { return .None }
+            let n = (weight * 16384.0 + 0.5).floor().to_i32()
+            matrix[base + c] = n
+            sum += if n < 0 { -n } else { n }
+        }
+        // Two 14-bit fractions plus the rounding bias must fit in a signed 32-bit sum.
+        if sum >= 131072 { return .None }
+    }
+    .Some(matrix)
+}
+
+fn fixed(tag: [u8], at: u64) -> f64 { std.bytes.load_i32_be(tag, at).to_f64() / 65536.0 }
+
+/// ICC curveType and parametricCurveType, at the 256 possible input levels.
+fn curve(tag: [u8], mut values: [f32; 256]) -> bool {
+    if tag.len() < 12 || std.bytes.load_u32_be(tag, 4) != 0 { return false }
+    let table: u64 = 0
+    let kind: u64 = 0
+    let p = [0.0f64; 7]
+    if tag[0..4].eq(b"curv") {
+        table = std.bytes.load_u32_be(tag, 8).to_u64()
+        if table > 65536 || 12 + table * 2 > tag.len() { return false }
+        if table > 1 {
+            for i in 1..table {
+                if std.bytes.load_u16_be(tag, 12 + i * 2) < std.bytes.load_u16_be(tag, 10 + i * 2) { return false }
+            }
+        } else { p[0] = if table == 0 { 1.0 } else { std.bytes.load_u16_be(tag, 12).to_f64() / 256.0 } }
+    } else if tag[0..4].eq(b"para") {
+        kind = std.bytes.load_u16_be(tag, 8).to_u64()
+        if kind > 4 || std.bytes.load_u16_be(tag, 10) != 0 { return false }
+        let lengths = [1u64, 3, 4, 5, 7]
+        if 12 + lengths[kind] * 4 > tag.len() { return false }
+        for i in 0..lengths[kind] { p[i] = fixed(tag, 12 + 4 * i) }
+        if kind != 0 && p[1] <= 0.0 { return false }
+        if kind >= 3 && (p[4] < 0.0 || p[4] > 1.0) { return false }
+    } else { return false }
+    if table < 2 && (p[0] <= 0.0 || p[0] > 16.0) { return false }
+    for i in 0..256u64 {
+        let x = (i.to_f64() / 255.0).to_f32().to_f64()
+        let y = if table > 1 {
+            let position = (i * (table - 1) * 65536 + 127) / 255
+            let from = position >> 16
+            let to = std.num.min<u64>(from + 1, table - 1)
+            let a = std.bytes.load_u16_be(tag, 12 + from * 2).to_u64()
+            let b = std.bytes.load_u16_be(tag, 12 + to * 2).to_u64()
+            (a + ((b - a) * (position & 65535) + 32768) / 65536).to_f64() / 65535.0
+        } else if kind == 0 { std.f64.pow(x, p[0]) }
+        else if kind < 3 { std.f64.pow(std.f64.max(0.0, p[1] * x + p[2]), p[0]) + p[3] }
+        else if x >= p[4] { std.f64.pow(std.f64.max(0.0, p[1] * x + p[2]), p[0]) + p[5] }
+        else { p[3] * x + p[6] }
+        if y < -0.001 || y > 1.001 { return false }
+        values[i] = std.f64.min(1.0, std.f64.max(y, 0.0)).to_f32()
+        if i > 0 && values[i] < values[i - 1] { return false }
+    }
+    values[0] < values[255]
+}
+
+fn encode(linear: f64) -> u8 {
+    let v = if linear < SRGB_D * SRGB_C { linear / SRGB_C }
+        else { (std.f64.pow(linear, 1.0 / SRGB_G) - SRGB_B) / SRGB_A }
+    (v * 255.0 + 0.5).to_u8()
+}
+
+/// Invert the sRGB ICC curve at byte boundaries instead of taking a power per pixel.
+fn transfer() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(16385)
+    for v in 0..255u32 {
+        let x = (v.to_f64() + 0.5) / 255.0
+        let y = if x < SRGB_D { x * SRGB_C } else { std.f64.pow(SRGB_A * x + SRGB_B, SRGB_G) }
+        let end = (y * 16384.0).ceil().to_u64()
+        while out.len() < end { out.push(v.to_u8()) }
+    }
+    while out.len() < 16385 { out.push(255) }
+    out
+}
+
+@overflow(wrap)
+fn apply(profile: view Color, mut pixels: [u8]) {
+    let mix = profile.mix.view_of()
+    let output = profile.output.view_of()
+    let i: u64 = 0
+    if mix.len() == 0 {
+        while i + 4 <= pixels.len() {
+            pixels[i] = output[pixels[i].to_u64()]
+            pixels[i + 1] = output[256 + pixels[i + 1].to_u64()]
+            pixels[i + 2] = output[512 + pixels[i + 2].to_u64()]
+            i += 4
+        }
+        return
+    }
+    let shift = std.simd.i32x4.splat(14)
+    let half = std.simd.i32x4.splat(8192)
+    while i + 4 <= pixels.len() {
+        let r = std.simd.i32x4.load_slice(mix, pixels[i].to_u64() * 4)
+        let g = std.simd.i32x4.load_slice(mix, pixels[i + 1].to_u64() * 4 + 1024)
+        let b = std.simd.i32x4.load_slice(mix, pixels[i + 2].to_u64() * 4 + 2048)
+        let index = std.simd.i32x4.clamp((r + g + b + half) >> shift, 0, 16384).to_array()
+        pixels[i] = output[index[0].to_u64()]
+        pixels[i + 1] = output[index[1].to_u64()]
+        pixels[i + 2] = output[index[2].to_u64()]
+        i += 4
+    }
+}

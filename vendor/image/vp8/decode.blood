@@ -798,7 +798,7 @@ priv fn vp8_decode_frame_body<S: Rows>(
                 if live {
                     let row = canvas_w.to_u64() * 4
                     webp_apply_blend_slice(blend, mut dst[0..(target.to_u64() - base) * row])
-                    base = rows_ready(mut sink, true, dst, base, target.to_u64(), row)
+                    base = rows_ready(mut sink, true, mut dst, base, target.to_u64(), row)
                 }
             }
             if has_next {

@@ -56,6 +56,7 @@ type Convert = {
     to: number,
     quality: number,
     chroma: number,
+    icc: number,
   ): number;
 };
 
@@ -87,7 +88,12 @@ export class Image {
    * less memory than `decode`, `resize` and an encoder in turn.
    */
   convert(bytes: Uint8Array, options: ConvertOptions): Bytes {
-    let { limit = LIMIT, orient = true, filter = "lanczos" } = options;
+    let {
+      limit = LIMIT,
+      orient = true,
+      icc = true,
+      filter = "lanczos",
+    } = options;
     let { width, height } = options;
     checkLimit(limit);
     let kind = filterInput(filter);
@@ -109,14 +115,12 @@ export class Image {
         FORMATS.indexOf(options.to),
         quality,
         chroma,
+        icc ? 1 : 0,
       ),
     )[0];
   }
 
-  /**
-   * Decodes the first frame. It does not apply color profiles. Only a JPEG
-   * reads `scale`.
-   */
+  /** Decodes the first frame to RGBA. Only a JPEG reads `scale`. */
   decode(bytes: Uint8Array, options?: JpegDecodeOptions): Pixels {
     return decode(this.#engine, bytes, options);
   }

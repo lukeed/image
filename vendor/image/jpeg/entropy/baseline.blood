@@ -364,7 +364,7 @@ pub fn decode_baseline_420_stream<S: image.Rows>(
                 width, down_w, steps, mut hslice, mut dst, (ybase.to_u64() - base) * row_bytes,
             )
         }
-        base = image.rows_ready(mut sink, live, dst, base, std.num.min<u32>(my * 16 + 12, height).to_u64(), row_bytes)
+        base = image.rows_ready(mut sink, live, mut dst, base, std.num.min<u32>(my * 16 + 12, height).to_u64(), row_bytes)
     }
     let last_yb = (mcu_rows - 1) * 16 + 12
     if last_yb + 4 <= height {
@@ -381,7 +381,7 @@ pub fn decode_baseline_420_stream<S: image.Rows>(
             slice_row(crv, lcr_off, 7, cr_stride, cr_stride), slice_row(crv, lcr_off, 7, cr_stride, cr_stride),
             width, down_w, steps, mut hslice, mut dst, (last_yb.to_u64() - base) * row_bytes,
         )
-        let _ = image.rows_ready(mut sink, live, dst, base, hu, row_bytes)
+        let _ = image.rows_ready(mut sink, live, mut dst, base, hu, row_bytes)
     }
 }
 
@@ -457,7 +457,7 @@ priv fn decode_baseline_ycc8_stream<S: image.Rows>(
                 render_ycc_444_row(yv, ryu * s0, cbv, ryu * s1, crv, ryu * s2, width, mut dst, dst_off)
             }
         }
-        base = image.rows_ready(mut sink, live, dst, base, (base_y + rows_this).to_u64(), row_bytes)
+        base = image.rows_ready(mut sink, live, mut dst, base, (base_y + rows_this).to_u64(), row_bytes)
     }
 }
 
@@ -512,7 +512,7 @@ pub fn decode_baseline_gray_stream<S: image.Rows>(
         for ry in 0..rows_this {
             render_gray_row(yv, ry.to_u64() * s0, width, mut dst, ((base_y + ry).to_u64() - base) * row_bytes)
         }
-        base = image.rows_ready(mut sink, live, dst, base, (base_y + rows_this).to_u64(), row_bytes)
+        base = image.rows_ready(mut sink, live, mut dst, base, (base_y + rows_this).to_u64(), row_bytes)
     }
 }
 

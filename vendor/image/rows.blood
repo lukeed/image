@@ -4,6 +4,7 @@ namespace image
 pub trait Rows {
     /// Returns false to get the whole picture in the output buffer instead.
     fn open(mut r: Self, w: u32, h: u32) -> bool
+    fn color(_r: Self, mut _rows: [u8]) {}
     fn push(mut r: Self, rows: [u8])
     /// The rows so far were wrong. The decoder now writes the whole picture instead.
     fn drop(mut r: Self)
@@ -31,7 +32,8 @@ pub fn rows_open<S: Rows>(mut sink: S, w: u32, h: u32) -> bool needs { Drain } {
 }
 
 @inline
-pub fn rows_push<S: Rows>(mut sink: S, rows: [u8]) needs { Drain } {
+pub fn rows_push<S: Rows>(mut sink: S, mut rows: [u8]) needs { Drain } {
+    Rows.color(sink, mut rows)
     if Rows.away(sink) { Drain.write(rows) } else { Rows.push(mut sink, rows) }
 }
 
@@ -52,9 +54,9 @@ impl Rows for Whole {
 
 /// Rows `base..upto` of `dst` are ready. Returns the row that `dst` starts at from now on.
 @inline
-pub fn rows_ready<S: Rows>(mut sink: S, live: bool, dst: [u8], base: u64, upto: u64, row: u64) -> u64 needs { Drain } {
+pub fn rows_ready<S: Rows>(mut sink: S, live: bool, mut dst: [u8], base: u64, upto: u64, row: u64) -> u64 needs { Drain } {
     if !live { return 0 }
-    rows_push(mut sink, dst[0..(upto - base) * row])
+    rows_push(mut sink, mut dst[0..(upto - base) * row])
     upto
 }
 

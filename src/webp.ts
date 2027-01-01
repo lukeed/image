@@ -46,7 +46,7 @@ export class Webp {
     return inspect(this.#engine, bytes);
   }
 
-  /** Decodes the first frame. It does not apply color profiles. */
+  /** Decodes the first frame to RGBA. */
   decode(bytes: Uint8Array, options?: DecodeOptions): Pixels {
     return decode(this.#engine, bytes, options);
   }

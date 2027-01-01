@@ -44,6 +44,7 @@ pub layer Live: image.Drain needs { Host } {
 /// Passes the rows of an upright picture to `emit` while the decoder runs.
 pub struct Screen {
     pub turn: u8
+    profile: Option<Color>
     png: bool
     live: bool
 }
@@ -51,12 +52,17 @@ pub struct Screen {
 /// The PNG decoder is slower with rows, so a smaller picture is whole in memory first.
 const PNG_WHOLE: u64 = 50_331_648
 
-pub fn Screen.new(src: [u8], orient: bool) -> Screen { Screen { turn: if orient { tilt(src) } else { 1 }, png: src.len() > 0 && src[0] == 0x89, live: false } }
+pub fn Screen.new(src: [u8], orient: bool, move profile: Option<Color>) -> Screen {
+    Screen { turn: if orient { tilt(src) } else { 1 }, profile, png: src.len() > 0 && src[0] == 0x89, live: false }
+}
 
 impl image.Rows for Screen {
     fn open(mut s: Screen, w: u32, h: u32) -> bool {
         s.live = s.turn == 1 && !(s.png && w.to_u64() * h.to_u64() * 4 < PNG_WHOLE)
         s.live
+    }
+    fn color(s: Screen, mut rows: [u8]) {
+        if s.profile is .Some(profile) { apply(profile, mut rows) }
     }
     fn push(mut _s: Screen, _rows: [u8]) {}
     fn drop(mut s: Screen) { s.live = false }
@@ -68,6 +74,8 @@ pub fn show(result: Result<image.Header, image.Error>, move pixels: Vec<u8>, scr
     match result {
         .Ok(head) => {
             if !screen.live {
+                let rows = pixels.view_of_mut()
+                image.Rows.color(screen, mut rows)
                 Host.start(pixels.len())
                 if screen.turn == 1 {
                     Host.emit(pixels)

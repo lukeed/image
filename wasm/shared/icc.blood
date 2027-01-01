@@ -1,0 +1,95 @@
+namespace shared
+
+const ICC_LIMIT: u64 = 1_048_576
+
+/// A JPEG can split a profile across up to 255 numbered APP2 segments.
+pub fn jpeg_profile(src: [u8]) -> Option<Color> {
+    if src.len() < 4 || src[0] != 255 || src[1] != 0xd8 { return .None }
+    let at: u64 = 2
+    let parts: Vec<u64> = []
+    let total: u64 = 0
+    let channels: u8 = 0
+    while at + 4 <= src.len() {
+        if src[at] != 255 { return .None }
+        let marker = src[at + 1]
+        if marker == 255 { at += 1; continue }
+        if marker == 0xda || marker == 0xd9 { break }
+        if marker == 1 || (marker >= 0xd0 && marker <= 0xd7) { at += 2; continue }
+        let size = std.bytes.load_u16_be(src, at + 2).to_u64()
+        let end = at + 2 + size
+        if size < 2 || end > src.len() { return .None }
+        if marker >= 0xc0 && marker <= 0xc2 && size >= 8 { channels = src[at + 9] }
+        if marker == 0xe2 && size >= 14 && src[at + 4..at + 16].eq(b"ICC_PROFILE\x00") {
+            if size <= 16 { return .None }
+            let part = src[at + 16].to_u64()
+            let count = src[at + 17].to_u64()
+            if part == 0 || part > count { return .None }
+            if parts.len() == 0 { parts = Vec.filled(count, 0) }
+            if count != parts.len() || parts[part - 1] != 0 { return .None }
+            parts[part - 1] = at
+            total += size - 16
+            if total > ICC_LIMIT { return .None }
+        }
+        at = end
+    }
+    if total == 0 || (channels != 1 && channels != 3) { return .None }
+    if parts.len() == 1 { return color(src[parts[0] + 18..parts[0] + 18 + total], channels == 1) }
+    let profile: Vec<u8> = Vec.with_capacity_u8(total)
+    for start in parts {
+        if start == 0 { return .None }
+        let end = start + 2 + std.bytes.load_u16_be(src, start + 2).to_u64()
+        profile.push_bytes(src[start + 18..end])
+    }
+    color(profile, channels == 1)
+}
+
+pub fn png_profile(src: [u8]) -> Option<Color> {
+    if src.len() < 33 || !src[0..8].eq(b"\x89PNG\x0d\x0a\x1a\x0a") { return .None }
+    let at: u64 = 33
+    let start: u64 = 0; let stop: u64 = 0
+    while at + 12 <= src.len() {
+        let name = src[at + 4..at + 8]
+        if name.eq(b"IDAT") || name.eq(b"PLTE") { break }
+        let size = std.bytes.load_u32_be(src, at).to_u64()
+        let end = at + 8 + size
+        if end + 4 > src.len() { return .None }
+        if name.eq(b"iCCP") {
+            if start != 0 || size < 4 || size > ICC_LIMIT { return .None }
+            if std.hash.crc32(src[at + 4..end]) != std.bytes.load_u32_be(src, end) { return .None }
+            let i = at + 8
+            while i < end && src[i] != 0 {
+                let c = src[i]
+                if i >= at + 87 || c < 32 || (c > 126 && c < 161) { return .None }
+                if c == 32 && (i == at + 8 || src[i - 1] == 32) { return .None }
+                i += 1
+            }
+            if i == at + 8 || i + 2 >= end || src[i - 1] == 32 || src[i + 1] != 0 { return .None }
+            start = i + 2; stop = end
+        }
+        at = end + 4
+    }
+    if start == 0 { return .None }
+    let limits = std.compress.deflate.Options { max_out: ICC_LIMIT, max_blocks: 4096 }
+    let profile = try { std.compress.deflate.inflate_zlib(src[start..stop], limits)? } catch { _ => { return .None } }
+    color(profile, src[25] == 0 || src[25] == 4)
+}
+
+pub fn webp_profile(src: [u8]) -> Option<Color> {
+    if src.len() < 30 || !src[0..4].eq(b"RIFF") || !src[8..16].eq(b"WEBPVP8X") || src[20] & 32 == 0 { return .None }
+    let end = 8 + std.bytes.load_u32_le(src, 4).to_u64()
+    if end > src.len() { return .None }
+    let at: u64 = 30
+    let start: u64 = 0; let stop: u64 = 0
+    while at + 8 <= end {
+        let size = std.bytes.load_u32_le(src, at + 4).to_u64()
+        let next = at + 8 + size + (size & 1)
+        if next > end { return .None }
+        if src[at..at + 4].eq(b"ICCP") {
+            if start != 0 || size > ICC_LIMIT { return .None }
+            start = at + 8; stop = start + size
+        }
+        at = next
+    }
+    if start == 0 { return .None }
+    color(src[start..stop], false)
+}
