@@ -1,4 +1,11 @@
 import { readFile } from "node:fs/promises";
 
-export default async () =>
-  WebAssembly.compile(await readFile(new URL("./NAME.wasm", import.meta.url)));
+let ready;
+
+export default () =>
+  (ready ??= readFile(new URL("./NAME.wasm", import.meta.url))
+    .then((bytes) => WebAssembly.compile(bytes))
+    .catch((error) => {
+      ready = undefined;
+      throw error;
+    }));
