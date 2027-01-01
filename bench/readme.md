@@ -1,6 +1,35 @@
 # Benchmark
 
-`bun run all` fetches the photos, builds, times every library, and writes [results.md](results.md). It needs Node, and Chromium for Playwright.
+[Results](results.md) for Node, Bun and Chromium, including peak memory, output size, accuracy and Wasm size.
+
+The full run needs Linux for the memory measurements. Install the [build tools](../readme.md#local-use) and Node. From the repository root:
+
+```sh
+bun install --frozen-lockfile
+cd bench
+bunx playwright-core install chromium --only-shell
+bun run all
+```
+
+This builds the library, fetches the photos, times each library and writes the results. `tidy` formats the report.
+
+## Latest run
+
+`@lukeed/image` on an AMD EPYC 9V74, 4 CPUs, Linux x64. Times exclude startup.
+
+| Task                             | Node 26.15.0 | Bun 1.5.0 | Chromium 153.0.8010.12 |
+| -------------------------------- | -----------: | --------: | ---------------------: |
+| Decode baseline JPEG, 16 MP      |     111.8 ms |  156.6 ms |               168.3 ms |
+| Decode progressive JPEG, 16 MP   |     176.7 ms |  285.8 ms |               301.9 ms |
+| Resize 16 MP to 1600 px          |      95.1 ms |  100.7 ms |               101.7 ms |
+| Resize 16 MP to 320 px           |      66.7 ms |   58.7 ms |                65.0 ms |
+| JPEG, 16 MP to JPEG, 320 px      |      28.9 ms |   29.8 ms |                29.4 ms |
+| Encode JPEG, six photos          |      19.4 ms |   29.8 ms |                19.6 ms |
+| Encode PNG, six photos           |      52.9 ms |   57.6 ms |                54.4 ms |
+| Encode WebP, six photos          |     282.9 ms |  304.8 ms |               282.5 ms |
+| Encode lossless WebP, screenshot |     636.3 ms |  625.2 ms |               642.1 ms |
+
+On Node, the 320 px file-to-file job added 12 MB at peak. The resize alone added 5 MB, with the input pixels already in memory.
 
 ## Files
 
@@ -17,7 +46,7 @@
 - sharp is native code, limited to one thread. It's there for reference.
 - In "Browser (Canvas)", `convertToBlob` picks the encoder settings, and its WebP at quality 1 is lossless in Chromium.
 
-Each time is a median, and the best of two rounds.
+Each task runs once to warm up, then at least three times and for at least 300 ms. The report takes the faster median from two rounds. Loading and compiling Wasm are outside the timer. The decode accuracy check uses the six Kodak photos. "Identical" means every decoded RGBA byte matched sharp. The NASA JPEG has an ICC profile, which `@lukeed/image` ignores.
 
 ## Memory
 
