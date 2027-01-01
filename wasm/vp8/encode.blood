@@ -105,7 +105,9 @@ fn search(move p: Planes, plan: view Plan) -> Frame {
 
             let low = std.i64.MAX
             let chosen: u8 = 0
-            for mode in 0..4u32 {
+            // On flat borders the four predictions agree and the average costs the least.
+            let flat = mx > 0 && my > 0 && uniform(work, LUMA, 16)
+            for mode in 0..(if flat { 1u32 } else { 4 }) {
                 large(source, work, mode, s, costs, above, left, my > 0, mx > 0, mut trial)
                 let score = trial.score(s.large)
                 if score < low {
@@ -122,7 +124,8 @@ fn search(move p: Planes, plan: view Plan) -> Frame {
             low = std.i64.MAX
             let tint: u8 = 0
             let back = Trial.new()
-            for mode in 0..4u32 {
+            let plain = mx > 0 && my > 0 && uniform(work, CB, 8) && uniform(work, CR, 8)
+            for mode in 0..(if plain { 1u32 } else { 4 }) {
                 chroma(source, work, mode, s, costs, above, left, my > 0, mx > 0, mut color)
                 let score = color.score(s.chroma)
                 if score < low {
@@ -208,6 +211,15 @@ fn keep(luma: [u8; 832], color: [u8; 832], mx: u64, mut top_y: [u8], mut top_u: 
     }
 }
 
+@overflow(wrap)
+fn uniform(work: [u8; 832], at: u64, size: u64) -> bool {
+    let v = work[at - STRIDE - 1]
+    for i in 0..size {
+        if work[at - STRIDE + i] != v || work[at + i * STRIDE - 1] != v { return false }
+    }
+    true
+}
+
 const LARGE_COST: [i64; 4] = [663, 919, 872, 919]
 const CHROMA_COST: [i64; 4] = [302, 984, 439, 642]
 const SMALL_COST: i64 = 211
@@ -237,7 +249,7 @@ fn large(source: [u8; 832], work: [u8; 832], mode: u32, s: view Segment, costs: 
         above[n & 3] = some
         beside[n >> 2] = some
         blocks[n][0] = back[n]
-        inverse(blocks[n], mut t.pixels, LUMA + (n >> 2) * 4 * STRIDE + (n & 3) * 4)
+        inverse(blocks[n], end, mut t.pixels, LUMA + (n >> 2) * 4 * STRIDE + (n & 3) * 4)
     }
     t.rate = rate
     t.header = LARGE_COST[mode]
@@ -270,15 +282,20 @@ fn small(source: [u8; 832], mut work: [u8; 832], s: view Segment, costs: view Co
         let fault: i64 = 0
         let pick: u64 = 0
         let levels = [0i32; 16]
+        let first = ranks[0] * 16
         for r in 0..SHORTLIST {
             let mode = ranks[r]
-            for y in 0..4u64 { std.bytes.store_u32_le_slice(mut guess, at + y * STRIDE, std.bytes.load_u32_le(all, mode * 16 + y * 4)) }
+            let offset = mode * 16
+            if r > 0 && std.bytes.eq(all[offset..offset + 16], all[first..first + 16]) { continue }
+            for y in 0..4u64 { std.bytes.store_u32_le_slice(mut guess, at + y * STRIDE, std.bytes.load_u32_le(all, offset + y * 4)) }
             let coeffs = forward(source, guess, at)
             let end = quantize(mut coeffs, s.y1, mut levels)
             let bits = costs.block(levels, 3, 0, end, context)
-            if end > 0 { inverse(coeffs, mut guess, at) }
+            let cost = (bits + trees[tree + mode].to_i64()) * s.small
+            if cost >= low { continue }
+            if end > 0 { inverse(coeffs, end, mut guess, at) }
             let wrong = error(source, guess, at, 4, 4)
-            let score = (bits + trees[tree + mode].to_i64()) * s.small + 256 * wrong
+            let score = cost + 256 * wrong
             if score < low {
                 low = score
                 pick = mode
@@ -358,7 +375,7 @@ fn chroma(source: [u8; 832], work: [u8; 832], mode: u32, s: view Segment, costs:
         let some: u32 = if end > 0 { 1 } else { 0 }
         above[col] = some
         beside[row] = some
-        if end > 0 { inverse(coeffs, mut t.pixels, at) }
+        if end > 0 { inverse(coeffs, end, mut t.pixels, at) }
     }
     t.header = CHROMA_COST[mode]
     t.error = error(source, t.pixels, CB, 8, 8) + error(source, t.pixels, CR, 8, 8)

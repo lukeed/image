@@ -83,7 +83,14 @@ fn butterfly(x0: simd<i32, 4>, x1: simd<i32, 4>, x2: simd<i32, 4>, x3: simd<i32,
 /// Adds the inverse DCT of `coeffs` to `dst`, exactly as a decoder does.
 @inline
 @overflow(wrap)
-fn inverse(coeffs: [i32], mut dst: [u8; 832], at: u64) {
+fn inverse(coeffs: [i32], end: u32, mut dst: [u8; 832], at: u64) {
+    if end <= 1 {
+        let value = coeffs[0] + 4
+        if value >> 3 == 0 { return }
+        let delta = splat(value)
+        for y in 0..4u64 { add4(mut dst, at + y * STRIDE, delta) }
+        return
+    }
     let (t0, t1, t2, t3) = butterfly(
         std.simd.i32x4.load_slice(coeffs, 0),
         std.simd.i32x4.load_slice(coeffs, 4),
