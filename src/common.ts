@@ -149,9 +149,7 @@ export const LIMIT = 32_000_000;
 export const WEBP_SIDE = 16_383;
 
 export function inspect(engine: Engine<Read>, bytes: Uint8Array): Info {
-  let [head] = run(engine, header(bytes), (wasm, ...input) =>
-    wasm.inspect(...input),
-  );
+  let [head] = run(engine, bytes, (wasm, ...input) => wasm.inspect(...input));
   return info(head);
 }
 
@@ -159,7 +157,7 @@ export function inspect(engine: Engine<Read>, bytes: Uint8Array): Info {
  * A JPEG has all its metadata before the first scan. Leave other layouts to
  * Wasm.
  */
-function header(bytes: Uint8Array) {
+export function jpegHeader(bytes: Uint8Array) {
   if (bytes.length <= 4096 || bytes[0] !== 0xff || bytes[1] !== 0xd8)
     return bytes;
   for (let at = 2; at + 4 <= bytes.length && bytes[at] === 0xff;) {

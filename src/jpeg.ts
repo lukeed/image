@@ -1,6 +1,6 @@
 import load from "#jpeg";
 
-import { decode, inspect, jpeg } from "./common.js";
+import { decode, inspect, jpeg, jpegHeader } from "./common.js";
 import { Engine } from "./engine.js";
 
 import type {
@@ -43,7 +43,7 @@ export class Jpeg {
 
   /** Reads the header only. */
   inspect(bytes: Uint8Array): Info {
-    return inspect(this.#engine, bytes);
+    return inspect(this.#engine, jpegHeader(bytes));
   }
 
   /** Decodes the image. It does not apply color profiles. */

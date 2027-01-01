@@ -8,6 +8,7 @@ import {
   FORMATS,
   inspect,
   jpeg,
+  jpegHeader,
   jpegInput,
   LIMIT,
   png,
@@ -78,7 +79,7 @@ export class Image {
 
   /** Reads the size and format from the header only. */
   inspect(bytes: Uint8Array): Info {
-    return inspect(this.#engine, bytes);
+    return inspect(this.#engine, jpegHeader(bytes));
   }
 
   /**
