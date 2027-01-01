@@ -1,11 +1,9 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-
 import { COUNT } from "./suite";
 
 import type { Pixels } from "../../dist/index.js";
 import type { Codec, Data } from "./codecs";
 
+type Accuracy = number | "identical";
 type Curve = { library: string; bytes: (number | undefined)[] };
 
 export type Quality = {
@@ -15,7 +13,12 @@ export type Quality = {
   /** PSNR in dB against an exact Lanczos3 in 64-bit floats. */
   resize: { library: string; opaque: number; alpha: number }[];
   /** The lowest PSNR in dB against sharp, for each kind of file. */
-  decode: { library: string; jpeg?: number; png?: number; webp?: number }[];
+  decode: {
+    library: string;
+    jpeg?: Accuracy;
+    png?: Accuracy;
+    webp?: Accuracy;
+  }[];
 };
 
 export const TARGETS = [0.9, 0.95, 0.98];
@@ -23,11 +26,9 @@ const LEVELS = [20, 30, 40, 50, 60, 70, 80, 85, 90, 95, 98];
 
 export async function measure(
   codecs: Record<string, Codec>,
-  root: string,
+  read: (name: string) => Promise<Data>,
 ): Promise<Quality> {
   let sharp = codecs["sharp (native)"];
-  let read = async (name: string): Promise<Data> =>
-    new Uint8Array(await readFile(join(root, "data", name)));
   let names = Array.from({ length: COUNT }, (_, n) => `kodak-${n}`);
   let photos = await Promise.all(
     names.map(async (name) => sharp.decode!.png!(await read(`${name}.png`))),
@@ -83,10 +84,10 @@ export async function measure(
         let data = await read(`${name}.${end}`);
         worst = Math.min(
           worst,
-          psnr(await sharp.decode![kind]!(data), await call(data)),
+          psnr(await sharp.decode![kind]!(data), await call(data), false),
         );
       }
-      row[kind] = Math.min(worst, 99);
+      row[kind] = worst === Infinity ? "identical" : worst;
     }
     output.decode.push(row);
   }
@@ -144,12 +145,17 @@ function ssim(a: Pixels, b: Pixels): number {
   return total / count;
 }
 
-function psnr(a: Pixels, b: Pixels): number {
-  if (a.data.length !== b.data.length) throw new Error("Sizes differ");
+function psnr(a: Pixels, b: Pixels, visible = true): number {
+  if (
+    a.width !== b.width ||
+    a.height !== b.height ||
+    a.data.length !== b.data.length
+  )
+    throw new Error("Sizes differ");
   let total = 0;
   for (let n = 0; n < a.data.length; n += 4) {
     for (let c = 0; c < 4; c++) {
-      let weight = c === 3 ? 1 : a.data[n + 3] / 255;
+      let weight = visible && c !== 3 ? a.data[n + 3] / 255 : 1;
       total += ((a.data[n + c] - b.data[n + c]) * weight) ** 2;
     }
   }

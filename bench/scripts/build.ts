@@ -8,11 +8,13 @@ const OUT = join(ROOT, "out/js");
 
 for (let [name, target] of [
   ["server", "node"],
+  ["server", "bun"],
   ["browser", "browser"],
 ] as const) {
   let result = await Bun.build({
     entrypoints: [join(ROOT, `js/${name}.ts`)],
     outdir: OUT,
+    naming: `${target}.js`,
     target,
     external: ["*.wasm", "sharp"],
   });

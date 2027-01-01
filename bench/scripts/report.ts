@@ -128,7 +128,7 @@ lines.push(
     quality.decode.map((row) => [
       row.library,
       ...[row.jpeg, row.png, row.webp].map((value) =>
-        value ? (value === 99 ? "identical" : `${value.toFixed(1)} dB`) : "—",
+        typeof value === "number" ? `${value.toFixed(1)} dB` : (value ?? "—"),
       ),
     ]),
   ),

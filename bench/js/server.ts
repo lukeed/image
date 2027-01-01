@@ -1,8 +1,10 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { native as extra } from "#native";
+
 import { create, WASM } from "./codecs";
-import { bun, native } from "./native";
+import { native } from "./native";
 import { measure } from "./quality";
 import { plan, run } from "./suite";
 
@@ -32,7 +34,7 @@ let modules = Object.fromEntries(
 
 let input = {
   modules,
-  extra: process.versions.bun ? bun() : native,
+  extra,
   read: (name: string) => read(`data/${name}`),
 };
 let [mode = "time", library, task] = process.argv.slice(2);
@@ -49,7 +51,7 @@ let modes: Record<string, () => Promise<unknown>> = {
   },
   // Bun runs this one, because it can load every library.
   quality: async () =>
-    measure({ ...(await create(modules)), ...native, ...bun() }, root),
+    measure({ ...(await create(modules)), ...native, ...extra }, input.read),
 };
 console.log(JSON.stringify(await modes[mode]()));
 

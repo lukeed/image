@@ -9,7 +9,7 @@
     "bench": "bun run --cwd bench",
     "build": "bun scripts/build.ts",
     "format": "tidy up",
-    "test": "bun run build && bun test src",
+    "test": "bun run build && bun test src bench/js",
     "typecheck": "tsc -p tsconfig.test.json"
   },
   "devDependencies": {

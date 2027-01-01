@@ -29,17 +29,17 @@ let output: Result = {
     Node: (await $`node --version`.text()).trim().slice(1),
     Bun: Bun.version,
   },
-  quality: await $`bun out/js/server.js quality`.json(),
+  quality: await $`bun out/js/bun.js quality`.json(),
   memory: {
-    Node: await memory(["node", "--expose-gc"]),
-    Bun: await memory(["bun", "--expose-gc"]),
+    Node: await memory(["node", "--expose-gc", "out/js/node.js"]),
+    Bun: await memory(["bun", "--expose-gc", "out/js/bun.js"]),
   },
   runs: {},
 };
 
 let jobs: Record<string, () => Promise<Row[]>> = {
-  Node: () => $`node out/js/server.js`.json(),
-  Bun: () => $`bun out/js/server.js`.json(),
+  Node: () => $`node out/js/node.js`.json(),
+  Bun: () => $`bun out/js/bun.js`.json(),
   Chromium: browser,
 };
 // Other work on the machine can slow one round, so keep the best one.
@@ -61,14 +61,12 @@ for (let round = 1; round <= ROUNDS; round++) {
 
 /** Each task gets its own process, so that one peak does not hide another. */
 async function memory(command: string[]): Promise<Memory[]> {
-  let list: Omit<Memory, "bytes">[] =
-    await $`${command} out/js/server.js list`.json();
+  let list: Omit<Memory, "bytes">[] = await $`${command} list`.json();
   let rows: Memory[] = [];
   let next = list.entries();
   let work = async () => {
     for (let [n, { library, task }] of next) {
-      let bytes: number =
-        await $`${command} out/js/server.js memory ${library} ${task}`.json();
+      let bytes: number = await $`${command} memory ${library} ${task}`.json();
       rows[n] = { library, task, bytes };
     }
   };
