@@ -81,8 +81,10 @@ fn tiff(data: [u8]) -> u8 {
     for _ in 0..count {
         if at + 12 > data.len() { return 1 }
         if short(data, at, little) == 0x0112 {
+            let size = if little { std.bytes.load_u32_le(data, at + 4) } else { std.bytes.load_u32_be(data, at + 4) }
+            if size != 1 || short(data, at + 2, little) != 3 { return 1 }
             let value = short(data, at + 8, little)
-            return if short(data, at + 2, little) == 3 && value >= 1 && value <= 8 { value.to_u8() } else { 1 }
+            return if value >= 1 && value <= 8 { value.to_u8() } else { 1 }
         }
         at += 12
     }

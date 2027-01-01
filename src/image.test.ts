@@ -734,6 +734,25 @@ test("inspect skips whole JPEG segments, not embedded markers", async () => {
   expect(image.decode(file)).toEqual(image.decode(bytes));
 });
 
+test("orientation needs one SHORT value", () => {
+  for (let little of [false, true]) {
+    for (let count of [0, 2, 65537]) {
+      let exif = tiff(6, little);
+      new DataView(exif.buffer).setUint32(14, count, little);
+      for (let write of Object.values(EXIF)) {
+        let bytes = write(picture(17, 23), exif);
+        expect(image.inspect(bytes).orientation).toBe(1);
+        expect(image.decode(bytes)).toEqual(
+          image.decode(bytes, { orient: false }),
+        );
+        expect(image.inspect(image.convert(bytes, { to: "png" })).width).toBe(
+          17,
+        );
+      }
+    }
+  }
+});
+
 test("a damaged orientation is ignored", () => {
   let source = picture(48, 35);
   for (let exif of [
