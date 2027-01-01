@@ -46,7 +46,7 @@ On Node, the 320 px file-to-file job added 12 MB at peak. The resize alone added
 - sharp is native code, limited to one thread. It's there for reference.
 - In "Browser (Canvas)", `convertToBlob` picks the encoder settings, and its WebP at quality 1 is lossless in Chromium.
 
-Each task runs once to warm up, then at least three times and for at least 300 ms. The report takes the faster median from two rounds. Loading and compiling Wasm are outside the timer. The decode accuracy check uses the six Kodak photos. "Identical" means every decoded RGBA byte matched sharp. The NASA JPEG has an ICC profile, which `@lukeed/image` ignores.
+Each task runs once to warm up, then at least three times and for at least 300 ms. The report takes the faster median from two rounds. Loading and compiling Wasm are outside the timer. The decode accuracy check uses the six Kodak photos. "Identical" means every decoded RGBA byte matched sharp. The 16 MP files are timed separately and aren't part of that check.
 
 ## Memory
 
