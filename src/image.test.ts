@@ -446,6 +446,30 @@ test("resize keeps the aspect ratio", () => {
   expect(image.resize(source, { width: 300 })).toEqual(source);
 });
 
+test("blending rows matches one column at a time", async () => {
+  let resizer = await Resizer.init();
+  for (let width of [7, 8, 9, 15, 16, 17, 33]) {
+    let source = picture(width, 101);
+    for (let n = 0; n < source.data.length; n++)
+      source.data[n] = Math.imul(n, 0x9e3779b1) >>> 24;
+    for (let height of [7, 117]) {
+      let data = new Uint8ClampedArray(width * height * 4);
+      for (let x = 0; x < width; x++) {
+        let column = picture(1, source.height);
+        for (let y = 0; y < source.height; y++) {
+          let at = (y * width + x) * 4;
+          column.data.set(source.data.subarray(at, at + 4), y * 4);
+        }
+        let strip = image.resize(column, { width: 1, height });
+        for (let y = 0; y < height; y++)
+          data.set(strip.data.subarray(y * 4, y * 4 + 4), (y * width + x) * 4);
+      }
+      expect(image.resize(source, { width, height }).data).toEqual(data);
+      expect(resizer.resize(source, { width, height }).data).toEqual(data);
+    }
+  }
+});
+
 test("resize ignores the color of clear pixels", () => {
   let source = picture(64, 64);
   for (let n = 0; n < source.data.length; n += 4)

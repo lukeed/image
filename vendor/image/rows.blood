@@ -412,7 +412,7 @@ priv fn words16(bytes: simd<u8, 16>) -> simd<i16, 8> {
 priv fn blend_rows(source: [u8], offs: [u64], pairs: [i32], shift: i32, mut out: [u8]) {
     let n = out.len()
     let half = std.simd.i32x4.splat(1i32 << (shift - 1)); let by = std.simd.i32x4.splat(shift)
-    if n < 16 {
+    if n < 32 {
         for x in 0..n {
             let sum = 1i32 << (shift - 1)
             for k in 0..pairs.len() {
@@ -424,41 +424,50 @@ priv fn blend_rows(source: [u8], offs: [u64], pairs: [i32], shift: i32, mut out:
     }
     let x: u64 = 0
     loop {
-        let a = half; let b = half; let c = half; let d = half
+        let first = Blend.new(half)
+        let next = Blend.new(half)
         for k in 0..pairs.len() {
-            let w = weights16(pairs[k])
-            let p = std.simd.u8x16.load(source, offs[k * 2] + x).to_array()
-            let q = std.simd.u8x16.load(source, offs[k * 2 + 1] + x).to_array()
-            let lo = std.simd.i16x16.widen_u8(std.simd.u8x16.from_array([
-                p[0], q[0], p[1], q[1], p[2], q[2], p[3], q[3], p[4], q[4], p[5], q[5], p[6], q[6], p[7], q[7],
-            ])).to_array()
-            let hi = std.simd.i16x16.widen_u8(std.simd.u8x16.from_array([
-                p[8], q[8], p[9], q[9], p[10], q[10], p[11], q[11], p[12], q[12], p[13], q[13], p[14], q[14], p[15], q[15],
-            ])).to_array()
-            a = a + std.simd.i16x8.madd(low8(lo), w)
-            b = b + std.simd.i16x8.madd(high8(lo), w)
-            c = c + std.simd.i16x8.madd(low8(hi), w)
-            d = d + std.simd.i16x8.madd(high8(hi), w)
+            let even = std.simd.i32x4.splat((pairs[k] << 16) >> 16)
+            let odd = std.simd.i32x4.splat(pairs[k] >> 16)
+            let p = offs[k * 2] + x
+            let q = offs[k * 2 + 1] + x
+            first.add(std.simd.i32x4.load(source, p), even)
+            first.add(std.simd.i32x4.load(source, q), odd)
+            next.add(std.simd.i32x4.load(source, p + 16), even)
+            next.add(std.simd.i32x4.load(source, q + 16), odd)
         }
-        narrow16(a, b, c, d, by).store(mut out, x)
-        if x + 16 >= n { break }
-        x = std.num.min<u64>(x + 16, n - 16)
+        first.pack(by).store(mut out, x)
+        next.pack(by).store(mut out, x + 16)
+        if x + 32 >= n { break }
+        x = std.num.min<u64>(x + 32, n - 32)
     }
 }
 
-@inline(always)
-priv fn low8(v: [i16; 16]) -> simd<i16, 8> { std.simd.i16x8.from_array([v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]]) }
+priv struct Blend {
+    r: simd<i32, 4>
+    g: simd<i32, 4>
+    b: simd<i32, 4>
+    a: simd<i32, 4>
+}
 
 @inline(always)
-priv fn high8(v: [i16; 16]) -> simd<i16, 8> { std.simd.i16x8.from_array([v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]]) }
+priv fn Blend.new(half: simd<i32, 4>) -> Blend { Blend { r: half, g: half, b: half, a: half } }
 
 @inline(always)
-priv fn narrow16(a: simd<i32, 4>, b: simd<i32, 4>, c: simd<i32, 4>, d: simd<i32, 4>, shift: simd<i32, 4>) -> simd<u8, 16> {
-    let buf = [0u8; 16]
-    let e = clip4(a >> shift) | (clip4(b >> shift) << std.simd.i32x4.splat(8))
-        | (clip4(c >> shift) << std.simd.i32x4.splat(16)) | (clip4(d >> shift) << std.simd.i32x4.splat(24))
-    e.store(mut buf, 0)
-    std.simd.u8x16.swizzle(std.simd.u8x16.load(buf, 0), std.simd.u8x16.from_array([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]))
+@overflow(wrap)
+priv fn Blend.add(mut s: Blend, p: simd<i32, 4>, w: simd<i32, 4>) {
+    let mask = std.simd.i32x4.splat(255)
+    s.r = s.r + (p & mask) * w
+    s.g = s.g + ((p >> std.simd.i32x4.splat(8)) & mask) * w
+    s.b = s.b + ((p >> std.simd.i32x4.splat(16)) & mask) * w
+    s.a = s.a + ((p >> std.simd.i32x4.splat(24)) & mask) * w
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Blend.pack(s: view Blend, shift: simd<i32, 4>) -> simd<i32, 4> {
+    let a = clip4(s.a >> shift) << std.simd.i32x4.splat(24)
+    clip4(s.r >> shift) | (clip4(s.g >> shift) << std.simd.i32x4.splat(8)) | (clip4(s.b >> shift) << std.simd.i32x4.splat(16)) | a
 }
 
 @inline
