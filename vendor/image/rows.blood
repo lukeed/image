@@ -300,6 +300,12 @@ pub fn Resampler.push<S: Rows>(mut r: Resampler, rows: [u8], mut sink: S) {
     r.taken += count - at
 }
 
+/// Skip source rows that nearest will never sample. Returns the next row to pull.
+pub fn Resampler.skip(mut r: Resampler) -> u32 {
+    if r.nearest { r.taken = if r.y == r.h { r.from_h } else { r.down.starts[r.y.to_u64()] } }
+    r.taken
+}
+
 /// Call this after the last row.
 pub fn Resampler.finish(move r: Resampler) fails { Error } {
     if r.y != r.h || r.taken != r.from_h { fail Error.Malformed }

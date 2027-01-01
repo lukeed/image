@@ -698,17 +698,35 @@ test("convert samples upright pixels for every orientation", () => {
   }
 });
 
+test("scaled JPEGs resize in upright coordinates", () => {
+  for (let turn = 1; turn <= 8; turn++) {
+    let bytes = EXIF.jpeg(picture(144, 96), tiff(turn, true));
+    let pixels = image.decode(bytes, { scale: 0.25 });
+    let width = turn < 5 ? 18 : 12;
+    for (let filter of ["nearest", "lanczos"] as const) {
+      let output = image.convert(bytes, { to: "png", width, filter });
+      expect(image.decode(output)).toEqual(
+        image.resize(pixels, { width, filter }),
+      );
+    }
+  }
+});
+
 test("nearest samples whole pixels across row batches", async () => {
   let resizer = await Resizer.init();
-  let source = picture(50, 38, true);
-  let bytes = image.png(source);
-  for (let [width, height] of [
-    [25, 19],
-    [100, 76],
-    [50, 91],
-    [7, 11],
-    [61, 34],
+  for (let [w, h, width, height] of [
+    [50, 38, 25, 19],
+    [50, 38, 100, 76],
+    [50, 38, 50, 91],
+    [50, 38, 7, 11],
+    [50, 38, 61, 34],
+    [2, 93, 7, 3],
+    [1024, 93, 7, 3],
   ]) {
+    let source = picture(w, h, true);
+    for (let n = 0; n < source.data.length; n++)
+      source.data[n] = Math.imul(n, 0x9e3779b1) >>> 24;
+    let bytes = image.png(source);
     let options: ResizeOptions = { width, height, filter: "nearest" };
     let data = new Uint8ClampedArray(width * height * 4);
     for (let y = 0; y < height; y++) {

@@ -24,9 +24,9 @@ struct Tap {
 
 fn Tap.new(w: u32, h: u32) -> Tap { Tap { row: w.to_u64() * 4, at: 0, end: w.to_u64() * 4 * h.to_u64(), rows: [] } }
 
-fn Tap.next(mut t: Tap) -> bool needs { Host } {
+fn Tap.next(mut t: Tap, band: u64 = BAND) -> bool needs { Host } {
     if t.at == t.end { return false }
-    let size = std.num.min<u64>(t.end - t.at, BAND * t.row)
+    let size = std.num.min<u64>(t.end - t.at, band * t.row)
     if t.rows.len() != size { t.rows = Vec.filled(size, 0) }
     let into = t.rows.view_of_mut()
     Host.pull(t.at, mut into)
@@ -50,7 +50,11 @@ pub fn resize(w: u32, h: u32, width: u32, height: u32, filter: u32) -> i32 needs
     Host.start(bytes)
     let tap = Tap.new(w, h)
     let done = image.Keep { pixels: [] }
-    while tap.next() {
+    // A separate pull per row pays off when it skips at least 8 KiB.
+    let sparse = kind == .Nearest && tap.end >= (tap.row + 8192) * height.to_u64()
+    loop {
+        if sparse { tap.at = work.skip().to_u64() * tap.row }
+        if !tap.next(if sparse { 1 } else { BAND }) { break }
         work.push(tap.rows, mut done)
         if done.pixels.len() > 0 { Host.emit(done.pixels); done.pixels.clear() }
     }
