@@ -44,7 +44,6 @@ impl image.Rows for Pipe {
     fn open(mut p: Pipe, w: u32, h: u32) -> bool {
         let .Some(job) = p.job else { return image.Rows.open(mut p.screen, w, h) }
         let same = w == job.w && h == job.h
-        if !same && job.filter == 1 { return false }
         if same && job.whole() { return false }
         p.live = try { p.start(job, w, h)?; true } catch { e => { p.fault = .Some(e); false } }
         p.live
@@ -63,7 +62,7 @@ impl image.Rows for Pipe {
 
 fn Pipe.start(mut p: Pipe, job: Job, w: u32, h: u32) fails { image.Error } {
     if w != job.w || h != job.h {
-        p.resize.push(image.Resampler.new(w, h, job.w, job.h, shared.kind(job.filter)?)?)
+        p.resize.push(image.Resampler.oriented(w, h, job.w, job.h, shared.kind(job.filter)?, job.turn)?)
     }
     if job.whole() { p.target.pixels = Vec.with_capacity_u8(job.w.to_u64() * job.h.to_u64() * 4) } else { p.target.start(job, job.w, job.h)? }
 }
@@ -94,18 +93,11 @@ fn Pipe.finish(move p: Pipe, w: u32, h: u32, move pixels: Vec<u8>) -> Vec<u8> fa
     let job = p.job ?? fail .Unsupported
     if p.fault is .Some(e) { fail e }
     if !p.live {
-        let source = image.Image { w, h, pixels: move pixels }
         if image.Rows.open(mut p, w, h) {
-            image.Rows.push(mut p, source.pixels)
+            image.Rows.push(mut p, pixels)
         } else {
             if p.fault is .Some(e) { fail e }
-            if w != job.w || h != job.h { source.pixels = image.resample_bytes(source.pixels, w, h, job.w, job.h, shared.kind(job.filter)?)? }
-            if job.whole() {
-                p.target.pixels = move source.pixels
-            } else {
-                p.target.start(job, job.w, job.h)?
-                image.Rows.push(mut p.target, source.pixels)
-            }
+            p.target.pixels = move pixels
         }
     }
     if p.resize.len() > 0 { (p.resize.pop() ?? fail .Malformed).finish()? }

@@ -7,7 +7,7 @@ import { Png } from "../dist/png.js";
 import { Resizer } from "../dist/resize.js";
 import { Webp } from "../dist/webp.js";
 
-import type { Pixels } from "../dist/index.js";
+import type { Pixels, ResizeOptions } from "../dist/index.js";
 
 let image = await Image.init();
 
@@ -599,6 +599,69 @@ test("convert a turned picture", () => {
     image.webp(pixels, { lossless: true }),
   );
   expect(image.convert(bytes, { to: "jpeg" })).toEqual(image.jpeg(pixels));
+});
+
+test("convert samples upright pixels for every orientation", () => {
+  for (let [w, h, width, height] of [
+    [2, 1, 1, 1],
+    [1, 2, 1, 1],
+    [48, 36, 24, 18],
+    [47, 26, 21, 12],
+    [24, 19, 50, 37],
+  ]) {
+    let source = picture(w, h, true);
+    for (let turn = 1; turn <= 8; turn++) {
+      let bytes = EXIF.png(source, tiff(turn, true));
+      let upright = image.decode(bytes);
+      for (let filter of [
+        "nearest",
+        "box",
+        "bilinear",
+        "bicubic",
+        "lanczos",
+      ] as const) {
+        let size =
+          turn < 5 ? { width, height } : { width: height, height: width };
+        let options = { ...size, filter };
+        let output = image.convert(bytes, { to: "png", ...options });
+        expect(image.decode(output)).toEqual(image.resize(upright, options));
+        let raw = image.convert(bytes, {
+          to: "png",
+          ...options,
+          orient: false,
+        });
+        expect(image.decode(raw)).toEqual(image.resize(source, options));
+      }
+    }
+  }
+});
+
+test("nearest samples whole pixels across row batches", async () => {
+  let resizer = await Resizer.init();
+  let source = picture(50, 38, true);
+  let bytes = image.png(source);
+  for (let [width, height] of [
+    [25, 19],
+    [100, 76],
+    [50, 91],
+    [7, 11],
+    [61, 34],
+  ]) {
+    let options: ResizeOptions = { width, height, filter: "nearest" };
+    let data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      let row = Math.floor(((y + 0.5) * source.height) / height);
+      for (let x = 0; x < width; x++) {
+        let col = Math.floor(((x + 0.5) * source.width) / width);
+        let at = (row * source.width + col) * 4;
+        data.set(source.data.subarray(at, at + 4), (y * width + x) * 4);
+      }
+    }
+    expect(image.resize(source, options).data).toEqual(data);
+    expect(resizer.resize(source, options).data).toEqual(data);
+    let out = image.convert(bytes, { to: "png", ...options });
+    expect(image.decode(out).data).toEqual(data);
+  }
 });
 
 test("a damaged orientation is ignored", () => {

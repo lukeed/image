@@ -85,12 +85,17 @@ priv struct Axis {
     at: Vec<u32>
     shift: i32
     span: u32
+    work: u64
     /// How far the kernel reads.
     reach: u32
 }
 
 /// `group` is how many inputs the kernel reads at one time, 2 or 4. Weights of 0 fill the last group.
-priv fn Axis.new(from: u32, to: u32, filter: Filter, group: u32) -> Axis fails { Error } {
+priv fn Axis.new(from: u32, to: u32, filter: Filter, group: u32, flip: bool, swap: bool) -> Axis fails { Error } {
+    if filter == .Nearest {
+        let starts = samples(from, to, flip)
+        return Axis { starts, counts: [], live: [], pairs: [], at: [], shift: 0, span: 0, reach: 0, work: 0 }
+    }
     let scale = from.to_f64() / to.to_f64()
     let stretch = std.f64.max(1.0, scale)
     let reach = radius(filter) * stretch
@@ -101,7 +106,8 @@ priv fn Axis.new(from: u32, to: u32, filter: Filter, group: u32) -> Axis fails {
     let exact: Vec<f32> = Vec.with_capacity(to.to_u64() * most)
     let peak = 0.0f32
     for out in 0..to {
-        let center = (out.to_f64() + 0.5) * scale
+        let index = if flip { to - 1 - out } else { out }
+        let center = (index.to_f64() + 0.5) * scale
         let first = std.num.min<u32>(std.f64.max(0.0, center - reach + 0.5).to_u32(), from - 1)
         let end = std.num.max<u32>(std.f64.min(from.to_f64(), center + reach + 0.5).to_u32(), first + 1)
         let base = exact.len()
@@ -128,6 +134,8 @@ priv fn Axis.new(from: u32, to: u32, filter: Filter, group: u32) -> Axis fails {
     let at: Vec<u32> = Vec.with_capacity(to.to_u64() + 1)
     let taps: Vec<i32> = Vec.with_capacity(most)
     let next: u64 = 0; let reach: u32 = 0
+    let upright: u32 = if (group == 2) != swap { 2 } else { 4 }
+    let work: u64 = 0
     for out in 0..to.to_u64() {
         taps.clear()
         // Rounding the running total makes the weights add up to exactly 1.
@@ -145,7 +153,9 @@ priv fn Axis.new(from: u32, to: u32, filter: Filter, group: u32) -> Axis fails {
         while hi > lo + 1 && taps[hi - 1] == 0 { hi -= 1 }
         let first = starts[out] + lo.to_u32()
         let count = (hi - lo).to_u32()
+        if flip { first = from - first - count }
         let size = ceil_group(count, group)
+        work += ceil_group(count, upright).to_u64() / 2
         let pad: u32 = 0
         if group == 4 && first + size > from {
             pad = std.num.min<u32>(first, first + size - from)
@@ -153,7 +163,7 @@ priv fn Axis.new(from: u32, to: u32, filter: Filter, group: u32) -> Axis fails {
         }
         at.push(pairs.len().to_u32())
         for k in 0..size / 2 {
-            pairs.push((tap(taps, lo, hi, k * 2, pad) & 0xffff) | (tap(taps, lo, hi, k * 2 + 1, pad) << 16))
+            pairs.push((tap(taps, lo, hi, k * 2, pad, flip) & 0xffff) | (tap(taps, lo, hi, k * 2 + 1, pad, flip) << 16))
         }
         reach = std.num.max<u32>(reach, first + size)
         starts[out] = first
@@ -173,17 +183,18 @@ priv fn Axis.new(from: u32, to: u32, filter: Filter, group: u32) -> Axis fails {
         end = std.num.max<u32>(end, starts[out] + counts[out])
         span = std.num.max<u32>(span, end - live[out])
     }
-    Axis { starts, counts, live, pairs, at, shift, span, reach }
+    Axis { starts, counts, live, pairs, at, shift, span, reach, work }
 }
 
 @inline
 priv fn ceil_group(count: u32, group: u32) -> u32 { (count + group - 1) / group * group }
 
 @inline
-priv fn tap(taps: [i32], lo: u64, hi: u64, index: u32, pad: u32) -> i32 {
+priv fn tap(taps: [i32], lo: u64, hi: u64, index: u32, pad: u32, flip: bool) -> i32 {
     if index < pad { return 0 }
-    let i = lo + (index - pad).to_u64()
-    if i < hi { taps[i] } else { 0 }
+    let i = (index - pad).to_u64()
+    if i >= hi - lo { return 0 }
+    if flip { taps[hi - 1 - i] } else { taps[lo + i] }
 }
 
 /// Resamples rows as they arrive, and passes the result on. It keeps only the rows that one
@@ -195,6 +206,7 @@ pub struct Resampler {
     priv h: u32
     /// The vertical pass comes first.
     priv tall: bool
+    priv nearest: bool
     priv across: Axis
     priv down: Axis
     priv slots: u32
@@ -211,29 +223,60 @@ pub struct Resampler {
 }
 
 pub fn Resampler.new(from_w: u32, from_h: u32, w: u32, h: u32, filter: Filter) -> Resampler fails { Error } {
-    if w == 0 || h == 0 || from_w == 0 || from_h == 0 || filter == .Nearest { fail Error.Unsupported }
+    Resampler.oriented(from_w, from_h, w, h, filter, 1)?
+}
+
+/// Plan in upright coordinates, but take the rows in file order.
+pub fn Resampler.oriented(from_w: u32, from_h: u32, w: u32, h: u32, filter: Filter, turn: u8) -> Resampler fails { Error } {
+    if w == 0 || h == 0 || from_w == 0 || from_h == 0 { fail Error.Unsupported }
     let _ = pixel_bytes(w, h, DEFAULT_MAX_PIXELS)?
-    let across = Axis.new(from_w, w, filter, 4)?
-    let down = Axis.new(from_h, h, filter, 2)?
-    // One weight costs about three times as much across as it does down.
-    let taps = (across.pairs.len() / w.to_u64() + 1) * 6; let rows = down.pairs.len() / h.to_u64() * 2 + 2
-    let tall = from_w.to_u64() * h.to_u64() * rows + w.to_u64() * h.to_u64() * taps
-        <= w.to_u64() * from_h.to_u64() * taps + w.to_u64() * h.to_u64() * rows
+    let swap = turn >= 5
+    let flip_x = turn == 2 || turn == 3 || turn == 7 || turn == 8
+    let flip_y = turn == 3 || turn == 4 || turn == 6 || turn == 7
+    let across = Axis.new(from_w, w, filter, 4, flip_x, swap)?
+    let down = Axis.new(from_h, h, filter, 2, flip_y, swap)?
+    let nearest = filter == .Nearest
+    let tall = if nearest { false } else if swap {
+        !vertical_first(from_h, from_w, h, w, down.work, across.work)
+    } else { vertical_first(from_w, from_h, w, h, across.work, down.work) }
     let slots = down.span
     let span = if tall { from_w.to_u64() * 4 } else { w.to_u64() * 4 }
     if slots.to_u64() * span > PLAN_BYTES * 4 { fail Error.PixelLimit { w, h } }
     Resampler {
-        from_w, from_h, w, h, tall, across, down, slots, ring: [], clean: [],
+        from_w, from_h, w, h, tall, nearest, across, down, slots, ring: [], clean: [],
         line: Vec.filled(if tall { span } else { 0 }, 0), offs: [],
         pixels: Vec.filled(std.num.min<u32>(h, OUTPUT).to_u64() * w.to_u64() * 4, 0), base: 0,
         y: 0, taken: 0, translucent: false,
     }
 }
 
+priv fn vertical_first(from_w: u32, from_h: u32, w: u32, h: u32, across: u64, down: u64) -> bool {
+    // One weight costs about three times as much across as it does down.
+    let taps = (across / w.to_u64() + 1) * 6; let rows = down / h.to_u64() * 2 + 2
+    from_w.to_u64() * h.to_u64() * rows + w.to_u64() * h.to_u64() * taps
+        <= w.to_u64() * from_h.to_u64() * taps + w.to_u64() * h.to_u64() * rows
+}
+
 /// Takes the next rows of the source, any number of them.
 pub fn Resampler.push<S: Rows>(mut r: Resampler, rows: [u8], mut sink: S) {
     let stride = r.from_w.to_u64() * 4
     let count = std.num.min<u64>(rows.len() / stride, (r.from_h - r.taken).to_u64()).to_u32()
+    if r.nearest {
+        let pitch = r.w.to_u64() * 4
+        let end = r.taken + count
+        while r.y < r.h {
+            let y = r.down.starts[r.y.to_u64()]
+            if y >= end { break }
+            let from = (y - r.taken).to_u64() * stride
+            let to = (r.y - r.base).to_u64() * pitch
+            let out = r.pixels.slice_mut(to, to + pitch)
+            nearest_row(rows[from..from + stride], mut out, r.across.starts)
+            r.y += 1
+            send(mut r, mut sink)
+        }
+        r.taken = end
+        return
+    }
     let at: u32 = 0
     if r.tall && count == r.from_h { at = direct(mut r, rows, mut sink) }
     if r.ring.len() == 0 && r.y < r.h {
