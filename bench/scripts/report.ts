@@ -121,13 +121,13 @@ lines.push(
   "",
   "## Decode accuracy",
   "",
-  "The lowest PSNR against sharp, which uses libjpeg-turbo and libwebp.",
+  "The lowest PSNR against sharp on the six Kodak photos. The ICC column uses the 16 MP Adobe RGB JPEG with sharp’s color management on.",
   "",
   ...table(
-    ["Library", "JPEG", "PNG", "WebP lossy"],
+    ["Library", "JPEG", "PNG", "WebP lossy", "JPEG 16 MP with ICC"],
     quality.decode.map((row) => [
       row.library,
-      ...[row.jpeg, row.png, row.webp].map((value) =>
+      ...[row.jpeg, row.png, row.webp, row.icc].map((value) =>
         typeof value === "number" ? `${value.toFixed(1)} dB` : (value ?? "—"),
       ),
     ]),

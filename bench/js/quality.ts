@@ -16,6 +16,7 @@ export type Quality = {
   decode: {
     library: string;
     jpeg?: Accuracy;
+    icc?: Accuracy;
     png?: Accuracy;
     webp?: Accuracy;
   }[];
@@ -88,6 +89,15 @@ export async function measure(
         );
       }
       row[kind] = worst === Infinity ? "identical" : worst;
+    }
+    if (decode.jpeg) {
+      let data = await read("photo.jpg");
+      let score = psnr(
+        await sharp.decode!.jpeg!(data),
+        await decode.jpeg(data),
+        false,
+      );
+      row.icc = score === Infinity ? "identical" : score;
     }
     output.decode.push(row);
   }

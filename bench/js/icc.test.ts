@@ -30,6 +30,7 @@ for (let format of ["jpeg", "png", "webp"] as const)
         .ensureAlpha()
         .raw()
         .toBuffer();
+      let unturned = await sharp(bytes).ensureAlpha().raw().toBuffer();
       let raw = await sharp(bytes, { ignoreIcc: true })
         .autoOrient()
         .ensureAlpha()
@@ -40,6 +41,9 @@ for (let format of ["jpeg", "png", "webp"] as const)
         let managed = codec.decode(bytes);
         expect([managed.width, managed.height]).toEqual([height, width]);
         expect(Buffer.from(managed.data.buffer)).toEqual(expected);
+        expect(
+          Buffer.from(codec.decode(bytes, { orient: false }).data.buffer),
+        ).toEqual(unturned);
         expect(
           Buffer.from(codec.decode(bytes, { icc: false }).data.buffer),
         ).toEqual(raw);
@@ -54,3 +58,19 @@ for (let format of ["jpeg", "png", "webp"] as const)
         image.resize(image.decode(bytes), { width: 52 }),
       );
     });
+
+test("profiled progressive JPEG scales before color and resize", async () => {
+  let bytes = await sharp(data, { raw: { width, height, channels: 4 } })
+    .withIccProfile("p3")
+    .jpeg({ progressive: true })
+    .toBuffer();
+  let expected = await sharp(bytes).ensureAlpha().raw().toBuffer();
+  expect(Buffer.from(image.decode(bytes).data.buffer)).toEqual(expected);
+  for (let icc of [true, false]) {
+    let scaled = codecs.jpeg.decode(bytes, { icc, scale: 0.25 });
+    let small = image.convert(bytes, { to: "png", width: 12, height: 9, icc });
+    expect(image.decode(small)).toEqual(
+      image.resize(scaled, { width: 12, height: 9 }),
+    );
+  }
+});
