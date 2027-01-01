@@ -102,12 +102,15 @@ fn Pipe.finish(move p: Pipe, w: u32, h: u32, move pixels: Vec<u8>) -> Vec<u8> fa
     }
     if p.resize.len() > 0 { (p.resize.pop() ?? fail .Malformed).finish()? }
     if job.whole() {
-        let all = std.mem.replace<Vec<u8>>(mut p.target.pixels, [])
         let (w, h) = if job.turn >= 5 { (job.h, job.w) } else { (job.w, job.h) }
-        if job.turn != 1 { all = shared.upright(all, job.w.to_u64(), job.h.to_u64(), job.turn) }
-        if job.format == 3 && job.quality > 100 { return shared.lossless(all, w, h)? }
-        p.target.start(job, w, h)?
-        image.Rows.push(mut p.target, all)
+        let lossless = job.format == 3 && job.quality > 100
+        if job.turn != 1 {
+            let all = std.mem.replace<Vec<u8>>(mut p.target.pixels, [])
+            if lossless { p.target.pixels = Vec.with_capacity_u8(all.len()) } else { p.target.start(job, w, h)? }
+            let turn = shared.Turn.new(job.w, job.h, job.turn)
+            while turn.next(all) { image.Rows.push(mut p.target, turn.rows) }
+        }
+        if lossless { return shared.lossless(p.target.pixels, w, h)? }
     }
     if p.target.jpeg.len() > 0 { return (p.target.jpeg.pop() ?? fail .Malformed).finish()? }
     if p.target.png.len() > 0 { return (p.target.png.pop() ?? fail .Malformed).finish()? }

@@ -638,6 +638,20 @@ test("convert a turned picture", () => {
   expect(image.convert(bytes, { to: "jpeg" })).toEqual(image.jpeg(pixels));
 });
 
+test("turned bands reach each encoder in order", () => {
+  let source = picture(79, 65, true);
+  for (let turn = 2; turn <= 8; turn++) {
+    let bytes = EXIF.png(source, tiff(turn, true));
+    let pixels = image.decode(bytes);
+    expect(image.convert(bytes, { to: "png" })).toEqual(image.png(pixels));
+    expect(image.convert(bytes, { to: "jpeg" })).toEqual(image.jpeg(pixels));
+    for (let lossless of [false, true])
+      expect(image.convert(bytes, { to: "webp", lossless })).toEqual(
+        image.webp(pixels, { lossless }),
+      );
+  }
+});
+
 test("convert samples upright pixels for every orientation", () => {
   for (let [w, h, width, height] of [
     [2, 1, 1, 1],

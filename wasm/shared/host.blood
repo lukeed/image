@@ -68,9 +68,13 @@ pub fn show(result: Result<image.Header, image.Error>, move pixels: Vec<u8>, scr
     match result {
         .Ok(head) => {
             if !screen.live {
-                if screen.turn != 1 { pixels = upright(pixels, head.w.to_u64(), head.h.to_u64(), screen.turn) }
                 Host.start(pixels.len())
-                Host.emit(pixels)
+                if screen.turn == 1 {
+                    Host.emit(pixels)
+                } else {
+                    let turn = Turn.new(head.w, head.h, screen.turn)
+                    while turn.next(pixels) { Host.emit(turn.rows) }
+                }
             }
             Host.emit(write(head, screen.turn))
             0

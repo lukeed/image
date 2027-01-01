@@ -94,37 +94,53 @@ fn short(data: [u8], at: u64, little: bool) -> u32 {
 }
 
 /// Turns RGBA pixels upright. An orientation of 5 or more swaps the width and height.
-@overflow(wrap)
-pub fn upright(src: [u8], w: u64, h: u64, turn: u8) -> Vec<u8> {
-    let out: Vec<u8> = Vec.filled(src.len(), 0)
-    let dst = out.view_of_mut()
-    let wide = if turn >= 5 { h } else { w }
-    let right = w - 1
-    let down = h - 1
-    let row: u64 = 0
-    // Small tiles keep both sides of a transpose in the cache.
-    while row < h {
-        let bottom = std.num.min<u64>(row + 32, h)
-        let left: u64 = 0
-        while left < w {
-            let end = std.num.min<u64>(left + 32, w)
-            for y in row..bottom {
-                for x in left..end {
-                    let to = match turn {
-                        2 => y * wide + (right - x)
-                        3 => (down - y) * wide + (right - x)
-                        4 => (down - y) * wide + x
-                        5 => x * wide + y
-                        6 => x * wide + (down - y)
-                        7 => (right - x) * wide + (down - y)
-                        _ => (right - x) * wide + y
-                    }
-                    std.bytes.store_u32_le_slice(mut dst, to * 4, std.bytes.load_u32_le(src, (y * w + x) * 4))
-                }
-            }
-            left = end
-        }
-        row = bottom
+pub struct Turn {
+    width: u64
+    left: u64
+    origin: i64
+    dx: i64
+    dy: i64
+    pub rows: Vec<u8>
+}
+
+pub fn Turn.new(width: u32, height: u32, turn: u8) -> Turn {
+    let w = width.to_u64(); let h = height.to_u64()
+    let row = w.to_i64(); let last = (w * h).to_i64() - 1
+    let (origin, dx, dy): (i64, i64, i64) = match turn {
+        2 => (row - 1, -1, row)
+        3 => (last, -1, -row)
+        4 => (last + 1 - row, 1, -row)
+        5 => (0, row, 1)
+        6 => (last + 1 - row, -row, 1)
+        7 => (last, -row, -1)
+        _ => (row - 1, row, -1)
     }
-    out
+    let (wide, down) = if turn >= 5 { (h, w) } else { (w, h) }
+    Turn { width: wide, left: down, origin, dx, dy, rows: [] }
+}
+
+@overflow(wrap)
+pub fn Turn.next(mut t: Turn, src: [u8]) -> bool {
+    if t.left == 0 { return false }
+    let count = std.num.min<u64>(32, t.left)
+    let bytes = count * t.width * 4
+    if t.rows.len() != bytes { t.rows = Vec.filled(bytes, 0) }
+    let dst = t.rows.view_of_mut()
+    // Small tiles keep both sides of a transpose in the cache.
+    let tile = if t.dx == 1 || t.dx == -1 { t.width } else { 32 }
+    let left: u64 = 0
+    while left < t.width {
+        let end = std.num.min<u64>(left + tile, t.width)
+        for y in 0..count {
+            let from = t.origin + y.to_i64() * t.dy + left.to_i64() * t.dx
+            for x in left..end {
+                std.bytes.store_u32_le_slice(mut dst, (y * t.width + x) * 4, std.bytes.load_u32_le(src, from.to_u64() * 4))
+                from += t.dx
+            }
+        }
+        left = end
+    }
+    t.origin += count.to_i64() * t.dy
+    t.left -= count
+    true
 }
