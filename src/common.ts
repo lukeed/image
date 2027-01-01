@@ -132,7 +132,7 @@ export const FORMATS = [
   "qoi",
   "ppm",
 ] as const;
-export const FILTERS = {
+const FILTERS = {
   lanczos: 0,
   nearest: 1,
   box: 2,
@@ -169,12 +169,20 @@ export function decode(
   return { width, height, data: new Uint8ClampedArray(data.buffer) };
 }
 
+export function filterInput(filter: Filter) {
+  let value = FILTERS[filter];
+  if (!Number.isInteger(value))
+    throw new RangeError(`Invalid filter: ${filter}`);
+  return value;
+}
+
 export function resize(
   engine: Engine<Scale>,
   pixels: Pixels,
   options: ResizeOptions,
 ): Pixels {
   let { filter = "lanczos" } = options;
+  let kind = filterInput(filter);
   let { width, height } = options;
   let follow = (side: number, to: number, from: number) =>
     Math.max(1, Math.round((side * to) / from));
@@ -188,7 +196,7 @@ export function resize(
     return { width, height, data: new Uint8ClampedArray(pixels.data) };
   }
   let [data] = encode(engine, pixels, (wasm, ...input) =>
-    wasm.resize(...input, width, height, FILTERS[filter]),
+    wasm.resize(...input, width, height, kind),
   );
   return { width, height, data: new Uint8ClampedArray(data.buffer) };
 }
@@ -226,6 +234,8 @@ export function jpegInput({
   chroma = "4:2:0",
 }: JpegOptions): [quality: number, chroma: number] {
   check("quality", quality, 1, 100);
+  if (chroma !== "4:2:0" && chroma !== "4:4:4")
+    throw new RangeError(`Invalid chroma: ${chroma}`);
   return [quality, chroma === "4:2:0" ? 420 : 444];
 }
 

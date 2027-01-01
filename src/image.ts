@@ -4,7 +4,7 @@ import {
   check,
   checkLimit,
   decode,
-  FILTERS,
+  filterInput,
   FORMATS,
   inspect,
   jpeg,
@@ -89,6 +89,7 @@ export class Image {
     let { limit = LIMIT, orient = true, filter = "lanczos" } = options;
     let { width, height } = options;
     checkLimit(limit);
+    let kind = filterInput(filter);
     let side = options.to === "webp" ? WEBP_SIDE : 0xffff;
     if (width !== undefined) check("width", width, 1, side);
     if (height !== undefined) check("height", height, 1, side);
@@ -103,7 +104,7 @@ export class Image {
         orient ? 1 : 0,
         width ?? 0,
         height ?? 0,
-        FILTERS[filter],
+        kind,
         FORMATS.indexOf(options.to),
         quality,
         chroma,
