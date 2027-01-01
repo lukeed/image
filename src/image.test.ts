@@ -446,6 +446,19 @@ test("resize keeps the aspect ratio", () => {
   expect(image.resize(source, { width: 300 })).toEqual(source);
 });
 
+test("an unchanged size copies only the pixel view", async () => {
+  let data = new Uint8ClampedArray(24);
+  data.set([25, 34, 78, 0, 80, 32, 10, 255], 5);
+  let source = { width: 2, height: 1, data: data.subarray(5, 13) };
+  for (let api of [image, await Resizer.init()]) {
+    let copy = api.resize(source, {});
+    expect(copy).toEqual(source);
+    expect(copy.data.buffer).not.toBe(data.buffer);
+    expect(copy.data.byteLength).toBe(copy.data.buffer.byteLength);
+    expect(() => api.resize({ ...source, width: 3 }, {})).toThrow(RangeError);
+  }
+});
+
 test("blending rows matches one column at a time", async () => {
   let resizer = await Resizer.init();
   for (let width of [7, 8, 9, 15, 16, 17, 33]) {

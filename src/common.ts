@@ -182,6 +182,11 @@ export function resize(
   height ??= follow(pixels.height, width, pixels.width);
   check("width", width, 1, 0xffff);
   check("height", height, 1, 0xffff);
+  if (width === pixels.width && height === pixels.height) {
+    checkPixels(pixels);
+    if (width * height > LIMIT) throw new ImageError("limit");
+    return { width, height, data: new Uint8ClampedArray(pixels.data) };
+  }
   let [data] = encode(engine, pixels, (wasm, ...input) =>
     wasm.resize(...input, width, height, FILTERS[filter]),
   );
@@ -247,17 +252,22 @@ export function checkLimit(limit: number) {
   check("limit", limit, 1, 67_108_864);
 }
 
-function encode<T>(
-  engine: Engine<T>,
-  { width, height, data }: Pixels,
-  call: (wasm: T, ...source: Source) => number,
-): Bytes[] {
+function checkPixels({ width, height, data }: Pixels) {
   check("width", width, 1, 0xffffff);
   check("height", height, 1, 0xffffff);
   if (data.length !== width * height * 4)
     throw new RangeError(
       `Expected ${width * height * 4} bytes of pixels, not ${data.length}`,
     );
+}
+
+function encode<T>(
+  engine: Engine<T>,
+  pixels: Pixels,
+  call: (wasm: T, ...source: Source) => number,
+): Bytes[] {
+  checkPixels(pixels);
+  let { width, height, data } = pixels;
   return settle(engine.write(data, (wasm) => call(wasm, width, height)));
 }
 

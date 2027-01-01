@@ -45,9 +45,7 @@ pub fn pull(w: u32, h: u32) -> Vec<u8> needs { Host } {
 pub fn resize(w: u32, h: u32, width: u32, height: u32, filter: u32) -> i32 needs { Host } {
     let bytes = width.to_u64() * height.to_u64() * 4
     let kind = try { kind(filter)? } catch { e => { return fault(e) } }
-    if w == width && h == height {
-        return send(try image.resample_bytes(pull(w, h), w, h, width, height, kind))
-    }
+    if w == width && h == height { kind = .Nearest }
     let work = try { image.Resampler.new(w, h, width, height, kind)? } catch { e => { return fault(e) } }
     Host.start(bytes)
     let tap = Tap.new(w, h)
