@@ -153,10 +153,7 @@ export function inspect(engine: Engine<Read>, bytes: Uint8Array): Info {
   return info(head);
 }
 
-/**
- * A JPEG has all its metadata before the first scan. Leave other layouts to
- * Wasm.
- */
+/** Stop at the first JPEG scan, as the Wasm inspector does. */
 export function jpegHeader(bytes: Uint8Array) {
   if (bytes.length <= 4096 || bytes[0] !== 0xff || bytes[1] !== 0xd8)
     return bytes;
